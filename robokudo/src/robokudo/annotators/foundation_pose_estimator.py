@@ -8,6 +8,7 @@ FoundationPose running on the GPU, inside the RoboKudo process.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -31,6 +32,8 @@ from robokudo.annotators.object_observation import (
     ObjectObservation,
 )
 from robokudo.annotators.object_pose_estimator import MeshBasedPoseEstimator
+from robokudo.defs import PACKAGE_NAME
+from robokudo.utils.decorators import timer_decorator
 
 # %% Engine precision
 
@@ -54,7 +57,7 @@ class EnginePrecision(StrEnum):
 # %% FoundationPose estimator
 
 
-@dataclass
+@dataclass(kw_only=True)
 class FoundationPoseEstimator(MeshBasedPoseEstimator):
     """
     FoundationPose with its refine and score networks running as TensorRT engines.
@@ -90,6 +93,15 @@ class FoundationPoseEstimator(MeshBasedPoseEstimator):
     The estimator holding the engines and the loaded meshes on the GPU.
     """
 
+    rk_logger: logging.Logger = field(
+        default_factory=lambda: logging.getLogger(PACKAGE_NAME),
+        init=False,
+        repr=False,
+    )
+    """
+    The logger of the RoboKudo package, which logs the duration of each estimate and track.
+    """
+
     def __post_init__(self) -> None:
         """
         Load the engines of :attr:`precision`, building them first if they are missing.
@@ -120,6 +132,7 @@ class FoundationPoseEstimator(MeshBasedPoseEstimator):
     def select_mesh(self, mesh_file: Path) -> None:
         self.foundation_pose.set_mesh(mesh_file_path=str(mesh_file))
 
+    @timer_decorator
     def estimate_pose(self, object_observation: ObjectObservation) -> Pose | None:
         frame = object_observation.frame
         result = self.foundation_pose.estimate(
@@ -133,6 +146,7 @@ class FoundationPoseEstimator(MeshBasedPoseEstimator):
         pose_matrix, _, _ = result
         return HomogeneousTransformationMatrix(data=pose_matrix).pose
 
+    @timer_decorator
     def track_pose(
         self, object_observation: ObjectObservation, previous_pose: Pose
     ) -> Pose:

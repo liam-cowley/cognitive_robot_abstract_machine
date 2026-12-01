@@ -18,7 +18,7 @@ from robokudo.analysis_engine import AnalysisEngineInterface
 from robokudo.annotators.collection_reader import CollectionReaderAnnotator
 from robokudo.annotators.foundation_pose import (
     FoundationPoseAnnotator,
-    ObjectClassMesh,
+    ObjectClassMesh, EstimateAllObjects,
 )
 from robokudo.annotators.foundation_pose_estimator import FoundationPoseEstimator
 from robokudo.annotators.image_preprocessor import ImagePreprocessorAnnotator
@@ -101,6 +101,7 @@ class AnalysisEngine(AnalysisEngineInterface):
             textured_object.class_mesh for textured_object in TexturedObject
         ]
         pose_descriptor.parameters.visualize_object_mesh = True
+        pose_descriptor.parameters.pose_update_mode = EstimateAllObjects()
 
         pipeline = Pipeline("FoundationPosePipeline")
         pipeline.add_children(
