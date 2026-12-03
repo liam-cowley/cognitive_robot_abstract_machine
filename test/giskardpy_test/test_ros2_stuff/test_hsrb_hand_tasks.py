@@ -18,7 +18,7 @@ from rclpy.node import Node
 from tmc_control_msgs.action import GripperApplyEffort
 
 from cramph.context import StatechartContext
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.executor import RealTimePacer, StatechartExecutor
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
@@ -105,7 +105,7 @@ class RecordingGraspServer:
 
 def run_until_observed(
     task: HSRBHandActionServerTask,
-    observation: ObservationStateValues,
+    observation: ObservationStateValue,
     rclpy_node: Node,
 ) -> None:
     """
@@ -113,7 +113,7 @@ def run_until_observed(
     """
     statechart = Statechart(context=StatechartContext(world=World()))
     statechart.add_node(node=task)
-    if observation == ObservationStateValues.TRUE:
+    if observation == ObservationStateValue.TRUE:
         statechart.add_node(node=EndMotion.when_true(node=task))
     else:
         statechart.add_node(node=EndMotion.when_false(node=task))
@@ -197,7 +197,7 @@ def test_the_task_is_done_once_the_hand_stalled(
         action_topic=HandActionName.GRASP, effort=HSRBHandEffort.CLOSE
     )
 
-    run_until_observed(task, ObservationStateValues.TRUE, rclpy_node)
+    run_until_observed(task, ObservationStateValue.TRUE, rclpy_node)
     server.destroy()
 
     assert gripper_controller.received_efforts == [task.effort]
@@ -209,7 +209,7 @@ def test_the_task_fails_once_the_server_rejects_the_goal(rclpy_node: Node) -> No
         action_topic=HandActionName.GRASP, effort=HSRBHandEffort.CLOSE
     )
 
-    run_until_observed(task, ObservationStateValues.FALSE, rclpy_node)
+    run_until_observed(task, ObservationStateValue.FALSE, rclpy_node)
     server.destroy()
 
-    assert task.on_tick() == ObservationStateValues.FALSE
+    assert task.on_tick() == ObservationStateValue.FALSE

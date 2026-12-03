@@ -1,6 +1,6 @@
 """
-Perception for plans: what to look for, the sources that answer it, and the statechart
-nodes that write what they perceived into the world.
+Perception for robot plans: the queries a plan asks, the detections answering them, and
+the interfaces and statechart task that perceive through the world or RoboKudo.
 """
 
 from __future__ import annotations
@@ -14,14 +14,10 @@ from enum import StrEnum
 
 import numpy as np
 
-from krrood.ormatic.utils import classproperty
-from cramph.node import (
-    EndedByOwner,
-    FailsOnObservingFalse,
-    SucceedsOnObservingTrue,
-)
+from krrood.patterns.classproperty import classproperty
+from cramph.node import EndedByOwner, FailsOnObservingFalse, SucceedsOnObservingTrue
 from cramph.context import ContextExtension
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.node import StatechartNode
 from giskardpy.motion_statechart.ros_context import RosContextExtension
 from krrood.adapters.json_serializer import SubclassJSONSerializer, from_json, to_json
@@ -32,15 +28,15 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile
 from rclpy.subscription import Subscription
 from rclpy.task import Future
-from rosidl_runtime_py.utilities import get_action
+from rosidl_runtime_py.utilities import get_action, get_message
 from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
     WorldEntityWithIDKwargsTracker,
 )
 from semantic_digital_twin.reasoning.robot_predicates import VisibleTo
 from semantic_digital_twin.robots.robot_parts import AbstractRobot
-from semantic_digital_twin.semantic_annotations.mixins import IsPerceivable
-from semantic_digital_twin.semantic_annotations.semantic_annotations import (
-    LaundryBasket,
+from semantic_digital_twin.semantic_annotations.mixins import (
+    HasSeatPlaces,
+    IsPerceivable,
 )
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
@@ -48,13 +44,29 @@ from krrood_spatial_math.spatial_types import (
 )
 from krrood_spatial_math.spatial_types import Pose, Point3
 from semantic_digital_twin.world import World
-from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
+from semantic_digital_twin.world_description.geometry import (
+    Scale,
+    VolumetricBoundingBox,
+)
+from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Chair,
+    LaundryBasket,
+    Human,
+)
+from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
+    RegionSpecification,
+)
+from semantic_digital_twin.specifications.semantic_annotations import (
+    SemanticAnnotationWithRootSpecification,
+)
 from semantic_digital_twin.world_description.world_entity import (
     SemanticAnnotation,
     Body,
+    Region,
 )
 from std_msgs.msg import Float64MultiArray
-from typing_extensions import Any, Self, TYPE_CHECKING
+from typing_extensions import Any, Callable, Self, TYPE_CHECKING
 
 from coraplex.datastructures.enums import PerceptionSource
 from coraplex.exceptions import (
@@ -65,6 +77,7 @@ from coraplex.exceptions import (
 )
 
 if TYPE_CHECKING:
+    from geometry_msgs.msg import PoseStamped
     from robokudo_msgs.msg import ObjectDesignator
 
 logger = logging.getLogger(__name__)
@@ -75,6 +88,13 @@ Name of the action RoboKudo answers perception queries on.
 """
 
 # %% queries
+
+
+class RoboKudoMessageType(StrEnum):
+    """ROS interface names of the RoboKudo query action."""
+
+    OBJECT_DESIGNATOR = "robokudo_msgs/msg/ObjectDesignator"
+    """The object description carried in a query."""
 
 
 @dataclass
@@ -162,6 +182,63 @@ class PerceptionQuery(SubclassJSONSerializer):
         )
 
 
+@dataclass(kw_only=True)
+class RoboKudoQuery:
+    """
+    A question to a RoboKudo pipeline, in the terms of the object designator its query
+    action takes.
+    """
+
+    object_type: str
+    """
+    What kind of thing to look for, such as ``human`` or ``object``.
+    """
+
+    attributes: list[str] = field(default_factory=list)
+    """
+    Properties the thing shows, such as a posture or a gesture.
+    """
+
+    colors: list[str] = field(default_factory=list)
+    """
+    Colors of the thing.
+    """
+
+    descriptions: list[str] = field(default_factory=list)
+    """
+    Words describing the thing further, such as an object class or a piece of clothing.
+    """
+
+    location: str = ""
+    """
+    Where to look, such as the name of a room. Empty means anywhere.
+    """
+
+    @classmethod
+    def from_semantic_annotation(
+        cls, *, semantic_annotation: type[SemanticAnnotation]
+    ) -> Self:
+        """
+        :param semantic_annotation: The kind of thing to look for, such as a human.
+        :return: The query for things of that kind, whose :attr:`object_type` is the
+            name of ``semantic_annotation`` in lower case.
+        """
+        return cls(object_type=semantic_annotation.__name__.lower())
+
+    def to_object_designator(self) -> ObjectDesignator:
+        """
+        :return: The object designator the query action of a pipeline takes for this
+            query.
+        """
+        return get_message(RoboKudoMessageType.OBJECT_DESIGNATOR)(
+            type=self.object_type,
+            attribute=self.attributes,
+            color=self.colors,
+            description=self.descriptions,
+            location=self.location,
+        )
+
+
 # %% detections
 
 
@@ -195,21 +272,9 @@ class Detection:
         :param world: The world holding the frame the pose is stamped in.
         :return: The object, seen at the first pose of `designator`.
         """
-        pose_stamped = designator.pose[0]
         return cls(
             semantic_annotation=semantic_annotation,
-            pose=Pose.from_xyz_quaternion(
-                pose_stamped.pose.position.x,
-                pose_stamped.pose.position.y,
-                pose_stamped.pose.position.z,
-                pose_stamped.pose.orientation.x,
-                pose_stamped.pose.orientation.y,
-                pose_stamped.pose.orientation.z,
-                pose_stamped.pose.orientation.w,
-                reference_frame=world.get_kinematic_structure_entity_by_name(
-                    pose_stamped.header.frame_id
-                ),
-            ),
+            pose=RoboKudoQuerying.pose_in(world, designator.pose[0]),
         )
 
     def apply_to(
@@ -385,9 +450,9 @@ class WorldPerception(PerceptionInterface):
 
 
 @dataclass
-class RoboKudoPerception(PerceptionInterface):
+class RoboKudoQuerying:
     """
-    Source that asks a running RoboKudo pipeline over its query action.
+    Asking a running RoboKudo pipeline over its query action.
     """
 
     ros_node: Node
@@ -405,21 +470,52 @@ class RoboKudoPerception(PerceptionInterface):
     How long to wait for the action server before giving up.
     """
 
-    def look_for(self, query: PerceptionQuery) -> list[Detection]:
-        # RoboKudo's messages only exist where its pipeline is installed, so they are
-        # imported here rather than at module level: reading the world in simulation must
-        # not depend on them.
+    def ask(self, requested: ObjectDesignator) -> list[ObjectDesignator]:
+        """
+        :param requested: What the pipeline is asked for.
+        :return: The object designators the pipeline answered with.
+        :raises PerceptionSourceUnavailable: If no pipeline serves the query action.
+        """
         from robokudo_msgs.action import Query
-        from robokudo_msgs.msg import ObjectDesignator
 
         client = ActionClient(self.ros_node, Query, self.action_name)
         if not client.wait_for_server(timeout_sec=self.server_timeout.total_seconds()):
             raise PerceptionSourceUnavailable(self.action_name)
+        return list(client.send_goal(Query.Goal(obj=requested)).result.res)
 
-        goal = Query.Goal(
-            obj=ObjectDesignator(type=query.semantic_annotation.__name__.lower())
+    @staticmethod
+    def pose_in(world: World, pose_stamped: PoseStamped) -> Pose:
+        """
+        :param world: The world holding the frame the pose is stamped with.
+        :param pose_stamped: A pose the pipeline reported.
+        :return: The reported pose, relative to its frame in ``world``.
+        """
+        return Pose.from_xyz_quaternion(
+            pose_stamped.pose.position.x,
+            pose_stamped.pose.position.y,
+            pose_stamped.pose.position.z,
+            pose_stamped.pose.orientation.x,
+            pose_stamped.pose.orientation.y,
+            pose_stamped.pose.orientation.z,
+            pose_stamped.pose.orientation.w,
+            reference_frame=world.get_kinematic_structure_entity_by_name(
+                pose_stamped.header.frame_id
+            ),
         )
-        result = client.send_goal(goal).result
+
+
+@dataclass
+class RoboKudoPerception(RoboKudoQuerying, PerceptionInterface):
+    """
+    Source that asks a running RoboKudo pipeline over its query action.
+    """
+
+    def look_for(self, query: PerceptionQuery) -> list[Detection]:
+        from robokudo_msgs.msg import ObjectDesignator
+
+        designators = self.ask(
+            ObjectDesignator(type=query.semantic_annotation.__name__.lower())
+        )
         # identified as the queried annotation: a classifying pipeline's objects were
         # narrowed to it, and a localizing one answered where the queried object is
         return [
@@ -428,7 +524,7 @@ class RoboKudoPerception(PerceptionInterface):
                 semantic_annotation=query.semantic_annotation,
                 world=query.world,
             )
-            for designator in result.res
+            for designator in designators
             if designator.pose and self._can_be_requested_object(designator, query)
         ]
 
@@ -441,7 +537,8 @@ class RoboKudoPerception(PerceptionInterface):
 
         A pipeline that only localizes reports no class label, and every object it found
         is then a candidate. One that classifies lets the objects that were not asked
-        for be discarded here.
+        for be discarded here; the detection is then identified as the queried
+        annotation.
 
         :param designator: The designator the pipeline reported.
         :param query: The query it was answering.
@@ -455,29 +552,143 @@ class RoboKudoPerception(PerceptionInterface):
         )
 
 
+# %% seats
+
+
+class SeatQueryTerm(StrEnum):
+    """
+    The words a seat query and its answer are written in.
+    """
+
+    SEAT = "seat"
+    """
+    What a seat query asks for.
+    """
+
+    FREE = "free"
+    """
+    The attribute of a seat no one sits on.
+    """
+
+    OCCUPIED = "occupied"
+    """
+    The attribute of a seat someone sits on.
+    """
+
+
+@dataclass
+class SeatReport:
+    """
+    One seat a perception source saw, and whether someone sits on it.
+    """
+
+    pose: Pose
+    """
+    Where the source saw the seat.
+    """
+
+    occupied: bool
+    """
+    Whether the source saw someone sitting on the seat.
+    """
+
+    seat_place: Region | None = None
+    """
+    The seat place of the world the seat is, None for a seat the world does not know.
+    """
+
+
+class SeatPerception(ABC):
+    """
+    A source of the seats in view and of whether someone sits on them.
+    """
+
+    @abstractmethod
+    def report_seats(self, robot: AbstractRobot) -> list[SeatReport]:
+        """
+        :param robot: The robot whose camera looks.
+        :return: One report per seat in view of the robot's camera.
+        """
+
+
+@dataclass
+class WorldSeatPerception(SeatPerception):
+    """
+    Source that reads the seats straight out of the world model.
+
+    Reports every seat place of the furniture the robot's camera sees, occupied when a
+    :class:`~semantic_digital_twin.semantic_annotations.semantic_annotations.Human` the
+    camera sees is in it.
+    """
+
+    def report_seats(self, robot: AbstractRobot) -> list[SeatReport]:
+        camera = robot.get_default_camera()
+        reports = []
+        for furniture in robot._world.get_semantic_annotations_by_type(HasSeatPlaces):
+            if not any(
+                VisibleTo(entity=body, camera=camera)() for body in furniture.bodies
+            ):
+                continue
+            reports.extend(
+                SeatReport(
+                    pose=seat_place.global_pose,
+                    occupied=any(
+                        VisibleTo(entity=person.root, camera=camera)()
+                        for person in Human.get_instances_in_region(seat_place)
+                    ),
+                    seat_place=seat_place,
+                )
+                for seat_place in furniture.seat_places
+            )
+        return reports
+
+
+@dataclass
+class RoboKudoSeatPerception(RoboKudoQuerying, SeatPerception):
+    """
+    Source that asks a running RoboKudo pipeline for the seats in view.
+
+    The pipeline identifies a seat place of the world by its name as the designator's
+    ``uid`` and reports whether a seat is free among its attributes.
+    """
+
+    def report_seats(self, robot: AbstractRobot) -> list[SeatReport]:
+        from robokudo_msgs.msg import ObjectDesignator
+
+        world = robot._world
+        return [
+            SeatReport(
+                pose=self.pose_in(world, designator.pose[0]),
+                occupied=SeatQueryTerm.OCCUPIED in designator.attribute,
+                seat_place=(
+                    world.get_kinematic_structure_entity_by_name(designator.uid)
+                    if designator.uid
+                    else None
+                ),
+            )
+            for designator in self.ask(ObjectDesignator(type=SeatQueryTerm.SEAT))
+            if designator.pose
+        ]
+
+
 # %% perceiving inside the motion chart
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class PerceptionTask(EndedByOwner, FailsOnObservingFalse, StatechartNode):
+class WorldWritingPerceptionTask(
+    EndedByOwner, FailsOnObservingFalse, StatechartNode, ABC
+):
     """
-    Statechart node that answers a perception query and writes what it saw into the
+    Statechart node that asks a perception source and writes what it saw into the
     world.
 
     The node moves nothing, so it adds no motion constraints and its owner decides when
     it succeeded, like a task of a motion. The query is answered on the node's first tick,
-    so the whole detection takes one tick however long the source needs to reply, and the
-    node then observes ``TRUE`` so the surrounding sequence continues. A source that saw
-    nothing makes it observe ``FALSE``, which fails it, so a surrounding
-    :class:`~cramph.composites.TryInOrder` can go and look somewhere else.
+    so the whole perception takes one tick however long the source needs to reply, and
+    the node then keeps the observation that answer gave.
 
     .. warning:: That tick blocks until the source replies, which on the real robot holds
         up the control loop for as long as the pipeline takes to answer.
-    """
-
-    query: PerceptionQuery
-    """
-    What to look for and where.
     """
 
     answered_by: PerceptionSource
@@ -489,16 +700,60 @@ class PerceptionTask(EndedByOwner, FailsOnObservingFalse, StatechartNode):
     plan is executed.
     """
 
-    perception_source: PerceptionInterface | None = field(init=False, default=None)
-    """
-    The source answering the query, resolved during :meth:`set_up`.
-    """
-
-    _observation: ObservationStateValues | None = field(
+    _observation: ObservationStateValue | None = field(
         init=False, default=None, repr=False
     )
     """
     The observation this node keeps once the query has been answered, None before that.
+    """
+
+    @classproperty
+    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        return super().required_context_extensions + (RosContextExtension,)
+
+    @property
+    def ros_node(self) -> Node:
+        """
+        :return: The node a perception source outside this process is reached through.
+        """
+        return self.context.require_extension(
+            extension_type=RosContextExtension
+        ).ros_node
+
+    def on_start(self) -> None:
+        self._observation = None
+
+    def on_tick(self) -> ObservationStateValue | None:
+        if self._observation is None:
+            self._observation = self.answer_query()
+        return self._observation
+
+    @abstractmethod
+    def answer_query(self) -> ObservationStateValue:
+        """
+        Ask the perception source and write what it saw into the world.
+
+        :return: The observation the node keeps from then on.
+        """
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class PerceptionTask(WorldWritingPerceptionTask):
+    """
+    Perception that moves the one object the query asks for to where it was seen.
+
+    A source that saw nothing makes the node observe ``FALSE``, which fails it, so a
+    surrounding :class:`~cramph.composites.TryInOrder` can go and look somewhere else.
+    """
+
+    query: PerceptionQuery
+    """
+    What to look for and where.
+    """
+
+    perception_source: PerceptionInterface | None = field(init=False, default=None)
+    """
+    The source answering the query, resolved during :meth:`set_up`.
     """
 
     accept_first_if_multiple: bool = False
@@ -509,40 +764,200 @@ class PerceptionTask(EndedByOwner, FailsOnObservingFalse, StatechartNode):
     :class:`~coraplex.exceptions.UnidentifiedDetections` instead of being chosen between.
     """
 
-    @classproperty
-    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
-        return super().required_context_extensions + (RosContextExtension,)
-
     def set_up(self) -> None:
         super().set_up()
         self.perception_source = PerceptionInterface.for_source(
-            self.answered_by,
-            self.context.require_extension(extension_type=RosContextExtension).ros_node,
+            self.answered_by, self.ros_node
         )
 
-    def on_start(self) -> None:
-        self._observation = None
-
-    def on_tick(self) -> ObservationStateValues | None:
-        if self._observation is None:
-            self._observation = self._answer_query()
-        return self._observation
-
-    def _answer_query(self) -> ObservationStateValues:
+    def answer_query(self) -> ObservationStateValue:
         """
-        Answer the query and write what was seen into the world.
-
         :return: True once the object was seen, False when the source saw nothing.
         """
         detection = self.perception_source.detect(
             self.query, self.accept_first_if_multiple
         )
         if detection is None:
-            return ObservationStateValues.FALSE
+            return ObservationStateValue.FALSE
         detection.apply_to(
             self.query.world, trust_orientation=self.query.trust_detected_orientation
         )
-        return ObservationStateValues.TRUE
+        return ObservationStateValue.TRUE
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class SeatPerceptionTask(WorldWritingPerceptionTask):
+    """
+    Perception that makes the people on the seats in view the ones the source saw there.
+
+    A seat the world does not know is a chair: the one of the world whose seat place is
+    within :attr:`chair_matching_distance`, otherwise a new one is added. The people on a
+    seat seen free are removed, and a person is seated on a seat seen occupied that holds
+    no one.
+    """
+
+    robot: AbstractRobot
+    """
+    The robot whose camera looks.
+    """
+
+    chair_seat_place_size: Scale = field(default_factory=lambda: Scale(0.5, 0.5, 0.5))
+    """
+    The extents of the seat place of a chair added to the world, in meters.
+    """
+
+    chair_matching_distance: float = 0.5
+    """
+    Distance in meters from a seat place of a chair below which a seat without a seat
+    place is that chair.
+    """
+
+    seat_perception: SeatPerception | None = field(init=False, default=None)
+    """
+    The source reporting the seats, resolved during :meth:`set_up`.
+    """
+
+    def set_up(self) -> None:
+        super().set_up()
+        match self.answered_by:
+            case PerceptionSource.WORLD_MODEL:
+                self.seat_perception = WorldSeatPerception()
+            case PerceptionSource.ROBOKUDO:
+                self.seat_perception = RoboKudoSeatPerception(ros_node=self.ros_node)
+
+    def answer_query(self) -> ObservationStateValue:
+        """
+        :return: True, since seeing no seat is an answer too.
+        """
+        world = self.robot._world
+        reports = self.seat_perception.report_seats(self.robot)
+        seat_places = []
+        for report in reports:
+            if report.seat_place is not None:
+                seat_places.append(report.seat_place)
+                continue
+            world_T_seat = world.transform(report.pose, world.root).homogeneous_matrix
+            distances = {
+                seat_place: np.linalg.norm(
+                    seat_place.global_transform.position.to_np()[:3]
+                    - world_T_seat.position.to_np()[:3]
+                )
+                for chair in world.get_semantic_annotations_by_type(Chair)
+                for seat_place in chair.seat_places
+            }
+            closest = min(distances, key=distances.get, default=None)
+            if (
+                closest is not None
+                and distances[closest] < self.chair_matching_distance
+            ):
+                seat_places.append(closest)
+                continue
+            name = (
+                f"detected_chair_{len(world.get_semantic_annotations_by_type(Chair))}"
+            )
+            seat_place_name = f"{name}_seat_place"
+            chair = SemanticAnnotationWithRootSpecification(
+                name=name,
+                semantic_annotation_type=Chair,
+                root_specification=BodySpecification(
+                    name=name,
+                    child_specifications=[
+                        RegionSpecification.box(
+                            seat_place_name, self.chair_seat_place_size
+                        )
+                    ],
+                ),
+            ).spawn(world, parent_T_self=world_T_seat)
+            seat_place = world.get_kinematic_structure_entity_by_name(seat_place_name)
+            with world.modify_world():
+                chair.add_seat_place(seat_place)
+            seat_places.append(seat_place)
+        occupants = {
+            seat_place: Human.get_instances_in_region(seat_place)
+            for seat_place in seat_places
+        }
+        people_who_left = [
+            occupant
+            for report, seat_place in zip(reports, seat_places)
+            if not report.occupied
+            for occupant in occupants[seat_place]
+        ]
+        newly_occupied_seat_places = {
+            seat_place: seat_place.global_transform
+            for report, seat_place in zip(reports, seat_places)
+            if report.occupied and not occupants[seat_place]
+        }
+        with world.modify_world():
+            for occupant in people_who_left:
+                world.remove_semantic_annotation(occupant)
+                world.remove_connection(occupant.root.parent_connection)
+                world.remove_kinematic_structure_entity(occupant.root)
+            for seat_place, world_T_seat_place in newly_occupied_seat_places.items():
+                name = f"{seat_place.name.name}_occupant"
+                Human.get_annotation_specification(name, BodySpecification(name)).spawn(
+                    world, parent_T_self=world_T_seat_place
+                )
+        return ObservationStateValue.TRUE
+
+
+@dataclass(kw_only=True)
+class CameraFrameCapture(ContextExtension):
+    """Provide a camera frame for a perception query."""
+
+    capture_frame: Callable[[], None]
+    """Publish the camera frame for the next query."""
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class RoboKudoQueryTask(SucceedsOnObservingTrue, FailsOnObservingFalse, StatechartNode):
+    """
+    Statechart node that asks a running RoboKudo pipeline a query and keeps its answer.
+
+    The query is asked on the node's first tick, which blocks until the pipeline answers.
+    The node then observes ``TRUE`` if the pipeline reported anything and ``FALSE`` if it
+    reported nothing.
+    """
+
+    query: RoboKudoQuery
+    """
+    What to ask the pipeline.
+    """
+
+    answer: list[ObjectDesignator] | None = field(init=False, default=None)
+    """
+    The objects the pipeline reported, None before it answered.
+    """
+
+    @classproperty
+    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        """Extend :meth:`~cramph.node.StatechartNode.required_context_extensions` with ROS.
+
+        :return: The required context extensions, including ROS access.
+        """
+        return super().required_context_extensions + (RosContextExtension,)
+
+    def on_start(self) -> None:
+        """Clear the previous answer when :meth:`~cramph.node.StatechartNode.on_start` runs."""
+        self.answer = None
+
+    def on_tick(self) -> ObservationStateValue:
+        """Ask the query once and block for its answer on :meth:`~cramph.node.StatechartNode.on_tick`.
+
+        :return: The observation indicating whether the answer contains results.
+        """
+        if self.answer is None:
+            camera = self.context.extensions.get(CameraFrameCapture)
+            if camera is not None:
+                camera.capture_frame()
+            ros_node = self.context.require_extension(
+                extension_type=RosContextExtension
+            ).ros_node
+            self.answer = RoboKudoQuerying(ros_node=ros_node).ask(
+                requested=self.query.to_object_designator()
+            )
+        if self.answer:
+            return ObservationStateValue.TRUE
+        return ObservationStateValue.FALSE
 
 
 # %% RoboKudo's doing-laundry engine
@@ -621,8 +1036,8 @@ class DoingLaundryQuery:
             within `server_timeout`.
         """
         action_client = ros_context.get_or_create_action_client(
-            get_action(DoingLaundryInterface.QUERY_ACTION_TYPE),
-            ROBOKUDO_QUERY_ACTION_NAME,
+            message_type=get_action(DoingLaundryInterface.QUERY_ACTION_TYPE),
+            action_topic=ROBOKUDO_QUERY_ACTION_NAME,
         )
         if not action_client.wait_for_server(
             timeout_sec=server_timeout.total_seconds()
@@ -697,7 +1112,12 @@ class LaundryBasketPerception(
 
     _query: DoingLaundryQuery | None = field(init=False, default=None, repr=False)
     """
-    The find-basket query, connected during :meth:`set_up`.
+    The find-basket query, connected when the node first sends it.
+    """
+
+    _query_due: bool = field(init=False, default=False, repr=False)
+    """
+    Whether the node started since it last sent its query.
     """
 
     @classproperty
@@ -708,38 +1128,37 @@ class LaundryBasketPerception(
         """
         return super().required_context_extensions + (RosContextExtension,)
 
-    def set_up(self) -> None:
+    def on_start(self) -> None:
         """
-        :meth:`StatechartNode.set_up`, connected to RoboKudo's query action.
+        :meth:`StatechartNode.on_start`, due to send the query on its next tick.
+        """
+        self._query_due = True
+
+    def on_tick(self) -> ObservationStateValue | None:
+        """
+        :meth:`StatechartNode.on_tick`, sending the query once started and observing true
+        once the basket was moved to where it was seen and false once the query ended
+        without a basket in view.
 
         :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
             within :attr:`server_timeout`.
-        """
-        super().set_up()
-        self._query = DoingLaundryQuery.connect(
-            query=DoingLaundryInterface.FIND_BASKET_QUERY,
-            ros_context=self.context.require_extension(
-                extension_type=RosContextExtension
-            ),
-            server_timeout=self.server_timeout,
-        )
-
-    def on_start(self) -> None:
-        """
-        :meth:`StatechartNode.on_start`, sending the query.
-        """
-        self._query.send()
-
-    def on_tick(self) -> ObservationStateValues | None:
-        """
-        :meth:`StatechartNode.on_tick`, observing true once the basket was moved to
-        where it was seen and false once the query ended without a basket in view.
-
         :raises AmbiguousDetection: If the world holds another laundry basket.
         """
+        if self._query_due:
+            if self._query is None:
+                self._query = DoingLaundryQuery.connect(
+                    query=DoingLaundryInterface.FIND_BASKET_QUERY,
+                    ros_context=self.context.require_extension(
+                        extension_type=RosContextExtension
+                    ),
+                    server_timeout=self.server_timeout,
+                )
+            self._query.send()
+            self._query_due = False
+            return None
         if self._query.was_rejected:
             logger.warning("RoboKudo rejected the find-basket query.")
-            return ObservationStateValues.FALSE
+            return ObservationStateValue.FALSE
         if not self._query.has_ended:
             return None
         world = self.context.world
@@ -756,7 +1175,7 @@ class LaundryBasketPerception(
                 f"RoboKudo reported {len(designators)} object(s) for the find-basket "
                 f"query, none of them with a pose."
             )
-            return ObservationStateValues.FALSE
+            return ObservationStateValue.FALSE
         basket_position = self.basket.root.global_pose.position
         distances = [
             float(
@@ -782,7 +1201,7 @@ class LaundryBasketPerception(
             f"x={float(basket_pose.x):.2f} y={float(basket_pose.y):.2f} "
             f"yaw={math.degrees(float(basket_pose.yaw)):.0f} deg in {world.root.name}."
         )
-        return ObservationStateValues.TRUE
+        return ObservationStateValue.TRUE
 
 
 # %% the grasp on the laundry in a basket
@@ -810,12 +1229,18 @@ class LaundryGraspPerception(
 
     _query: DoingLaundryQuery | None = field(init=False, default=None, repr=False)
     """
-    The T-shirt pile query, connected during :meth:`set_up`.
+    The T-shirt pile query, connected when the node first sends it.
     """
 
-    _subscription: Subscription = field(init=False, repr=False)
+    _query_due: bool = field(init=False, default=False, repr=False)
     """
-    The subscription to the streamed grasps, created during :meth:`set_up`.
+    Whether the node started since it last sent its query.
+    """
+
+    _subscription: Subscription | None = field(init=False, default=None, repr=False)
+    """
+    The subscription to the streamed grasps, created when the node first sends its
+    query, None before.
     """
 
     _streamed_grasp: Float64MultiArray | None = field(
@@ -833,49 +1258,58 @@ class LaundryGraspPerception(
         """
         return super().required_context_extensions + (RosContextExtension,)
 
-    def set_up(self) -> None:
+    def on_start(self) -> None:
         """
-        :meth:`StatechartNode.set_up`, connected to RoboKudo's query action and to the
-        grasp topic.
+        :meth:`StatechartNode.on_start`, due to send the query on its next tick.
+        """
+        self._query_due = True
+
+    def _send_query(self) -> None:
+        """
+        Send the query and forget any grasp streamed before it, connected to RoboKudo's
+        query action and to the grasp topic the first time.
 
         :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
             within :attr:`server_timeout`.
         """
-        super().set_up()
-        ros_context = self.context.require_extension(extension_type=RosContextExtension)
-        self._query = DoingLaundryQuery.connect(
-            query=DoingLaundryInterface.T_SHIRT_PILE_QUERY,
-            ros_context=ros_context,
-            server_timeout=self.server_timeout,
-        )
-        self._subscription = ros_context.ros_node.create_subscription(
-            Float64MultiArray,
-            DoingLaundryInterface.GRASP_TOPIC,
-            self._keep_streamed_grasp,
-            QoSProfile(depth=1),
-        )
-
-    def on_start(self) -> None:
-        """
-        :meth:`StatechartNode.on_start`, sending the query and forgetting any grasp
-        streamed before it.
-        """
+        if self._query is None:
+            ros_context = self.context.require_extension(
+                extension_type=RosContextExtension
+            )
+            self._query = DoingLaundryQuery.connect(
+                query=DoingLaundryInterface.T_SHIRT_PILE_QUERY,
+                ros_context=ros_context,
+                server_timeout=self.server_timeout,
+            )
+            self._subscription = ros_context.ros_node.create_subscription(
+                Float64MultiArray,
+                DoingLaundryInterface.GRASP_TOPIC,
+                self._keep_streamed_grasp,
+                QoSProfile(depth=1),
+            )
         self._streamed_grasp = None
         self._query.send()
+        self._query_due = False
 
-    def on_tick(self) -> ObservationStateValues | None:
+    def on_tick(self) -> ObservationStateValue | None:
         """
-        :meth:`StatechartNode.on_tick`, observing true once a grasp was recorded and false
-        once the query ended without one.
+        :meth:`StatechartNode.on_tick`, sending the query once started and observing true
+        once a grasp was recorded and false once the query ended without one.
+
+        :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
+            within :attr:`server_timeout`.
         """
+        if self._query_due:
+            self._send_query()
+            return None
         if self._streamed_grasp is not None:
             self._record_streamed_grasp()
-            return ObservationStateValues.TRUE
+            return ObservationStateValue.TRUE
         if self._query.was_rejected or self._query.has_ended:
             logger.warning(
                 "RoboKudo ended the T-shirt pile query without streaming a grasp."
             )
-            return ObservationStateValues.FALSE
+            return ObservationStateValue.FALSE
         return None
 
     def on_end(self) -> None:

@@ -20,6 +20,7 @@ from datetime import timedelta
 import numpy as np
 import pytest
 import rclpy
+import coraplex.perception as perception_module
 from coraplex.robot_plans.actions.core.exceptions import DetectionTargetMissing
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.action.server import ServerGoalHandle
@@ -41,7 +42,7 @@ from coraplex.exceptions import (
     PerceptionSourceUnavailable,
     UnidentifiedDetections,
 )
-from coraplex.perception import PerceptionTask
+from coraplex.perception import PerceptionTask, SeatPerceptionTask, SeatQueryTerm
 from coraplex.perception import (
     ROBOKUDO_QUERY_ACTION_NAME,
     Detection,
@@ -50,14 +51,17 @@ from coraplex.perception import (
     LaundryGraspPerception,
     PerceptionInterface,
     PerceptionQuery,
+    CameraFrameCapture,
     RoboKudoPerception,
+    RoboKudoQuery,
+    RoboKudoQueryTask,
     WorldPerception,
 )
-from coraplex.robot_plans.actions.core.misc import DetectAction
+from coraplex.robot_plans.actions.core.misc import DetectAction, DetectSeatsAction
 from coraplex.robot_plans.actions.core.pick_up import PickUpAction
 from cramph.composites import TryInOrder
 from cramph.context import StatechartContext
-from cramph.data_types import LifeCycleValues, ObservationStateValues
+from cramph.data_types import LifeCycleValue, ObservationStateValue
 from cramph.exceptions import NodesMissingContextExtensionsError
 from cramph.node import StatechartNode
 from cramph.statechart import Statechart
@@ -75,6 +79,8 @@ from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Bowl,
+    Chair,
+    Human,
     LaundryBasket,
     Milk,
 )
@@ -83,11 +89,21 @@ from semantic_digital_twin.specifications.connections import (
 )
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
 from krrood_spatial_math.spatial_types import Pose
+from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
+    RegionSpecification,
+)
 from semantic_digital_twin.world import World
 from typing_extensions import Any
+from semantic_digital_twin.world_description.geometry import Scale
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
+from semantic_digital_twin.world_description.world_entity import Region
 from .conftest import motion_nodes_in_physics_of, motion_nodes_of
 from ..plan_running import robot_executor, statechart_of
 from ..plan_running import run_plan
+from ..semantic_digital_twin_test.test_predefined_maps.test_kitchen_sofa_seats import (
+    replayed,
+)
 
 PERCEIVED_MILK_POSITION = (2.6, 2.2, 1.05)
 """
@@ -465,7 +481,7 @@ def test_detection_corrects_a_grasp_planned_before_it(pr2_apartment_context):
     )
 
     plan = PickUpAction(
-        grasp=milk.grasp_candidates()[0],
+        grasp_candidate=milk.grasp_candidates()[0],
         arm=view.right_arm,
     )
     targets = [
@@ -521,6 +537,16 @@ class ReportedObject:
     Where to report it.
     """
 
+    uid: str = ""
+    """
+    The identifier to report it under; empty for an object the pipeline does not know.
+    """
+
+    attribute: list[str] = field(default_factory=list)
+    """
+    The attributes to report it with, such as whether a seat is free.
+    """
+
 
 class RecordedQueryServer:
     """
@@ -541,6 +567,7 @@ class RecordedQueryServer:
         self.reports = reports
         self.received_types = []
         self.received_queries = []
+        self.received_designators = []
         self.node = rclpy.create_node(node_name)
         self.server = ActionServer(self.node, Query, action_name, self.execute_callback)
         self.executor = SingleThreadedExecutor()
@@ -558,6 +585,7 @@ class RecordedQueryServer:
 
         self.received_types.append(goal_handle.request.obj.type)
         self.received_queries.append(goal_handle.request.query)
+        self.received_designators.append(goal_handle.request.obj)
         goal_handle.succeed()
 
         designators = []
@@ -570,7 +598,12 @@ class RecordedQueryServer:
             ) = report.position
             pose_stamped.pose.orientation.w = 1.0
             designators.append(
-                ObjectDesignator(type=report.class_label, pose=[pose_stamped])
+                ObjectDesignator(
+                    uid=report.uid,
+                    type=report.class_label,
+                    attribute=report.attribute,
+                    pose=[pose_stamped],
+                )
             )
         return Query.Result(res=designators)
 
@@ -788,14 +821,14 @@ def build_perception_task(
     return statechart
 
 
-def run_perception_task(task: PerceptionTask) -> None:
+def run_perception_task(task: StatechartNode) -> None:
     """
     Start a built perception task and tick it once, as its chart does.
 
     :param task: The built task to run.
     """
     task.on_start()
-    assert task.on_tick() == ObservationStateValues.TRUE
+    assert task.on_tick() == ObservationStateValue.TRUE
 
 
 def test_perception_task_is_a_plain_statechart_node(
@@ -870,7 +903,7 @@ def test_a_source_that_sees_nothing_leaves_the_task_observing_false(
 
     task.on_start()
 
-    assert task.on_tick() == ObservationStateValues.FALSE
+    assert task.on_tick() == ObservationStateValue.FALSE
     np.testing.assert_allclose(milk_body.global_pose.to_np(), spawned_pose, atol=1e-9)
 
 
@@ -927,7 +960,7 @@ def test_perception_task_answers_its_query_only_once(
     build_perception_task(task, world, rclpy_node)
 
     run_perception_task(task)
-    assert task.on_tick() == ObservationStateValues.TRUE
+    assert task.on_tick() == ObservationStateValue.TRUE
 
     assert robokudo_query_server.received_types == ["milk"]
 
@@ -1074,8 +1107,9 @@ def test_detection_in_a_chart_corrects_a_reach_planned_before_it(
     query = PerceptionQuery(Milk, whole_scene_region, view, world)
     detection = PerceptionTask(query=query, answered_by=PerceptionSource.ROBOKUDO)
     reach = CartesianPosition(
-        root_link=world.root,
-        tip_link=view.right_arm.end_effector.tool_frame,
+        kinematic_chain=KinematicChain(
+            root=world.root, tip=view.right_arm.end_effector.tool_frame
+        ),
         goal_point=Point3(reference_frame=milk_body),
         name="MoveTCP",
     )
@@ -1091,6 +1125,141 @@ def test_detection_in_a_chart_corrects_a_reach_planned_before_it(
         PERCEIVED_MILK_POSITION,
         atol=1e-9,
     )
+
+
+# %% asking robokudo a query of its own
+
+
+def test_robokudo_messages_are_only_required_for_an_actual_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A missing RoboKudo message type prevents asking a query, not writing one.
+    """
+
+    def missing_message_type(identifier: str) -> type:
+        """
+        Fail like a lookup of a message type whose package is not installed.
+        """
+        raise ModuleNotFoundError(identifier)
+
+    monkeypatch.setattr(perception_module, "get_message", missing_message_type)
+    query = RoboKudoQuery(object_type="human")
+
+    with pytest.raises(ModuleNotFoundError):
+        query.to_object_designator()
+
+
+@pytest.fixture
+def query_for_a_waving_human() -> RoboKudoQuery:
+    """
+    A query that uses every field a pipeline such as GPSR reads.
+    """
+    return RoboKudoQuery(
+        object_type="human",
+        attributes=["waving"],
+        colors=["red"],
+        descriptions=["shirt"],
+        location="kitchen",
+    )
+
+
+def test_robokudo_query_task_sends_the_whole_query(
+    pr2_apartment_context, rclpy_node, robokudo_query_server, query_for_a_waving_human
+):
+    """
+    A pipeline tells things apart by more than their type, so every field of the query
+    has to reach it.
+    """
+    world, view, extensions = pr2_apartment_context
+    task = RoboKudoQueryTask(query=query_for_a_waving_human)
+    build_perception_task(task, world, rclpy_node)
+
+    run_perception_task(task)
+
+    [designator] = robokudo_query_server.received_designators
+    assert designator.type == query_for_a_waving_human.object_type
+    assert list(designator.attribute) == query_for_a_waving_human.attributes
+    assert list(designator.color) == query_for_a_waving_human.colors
+    assert list(designator.description) == query_for_a_waving_human.descriptions
+    assert designator.location == query_for_a_waving_human.location
+
+
+def test_robokudo_query_task_keeps_the_answer(
+    pr2_apartment_context, rclpy_node, robokudo_query_server, query_for_a_waving_human
+):
+    """
+    Later steps of a plan act on what the pipeline reported, so the answer stays with
+    the task.
+    """
+    world, view, extensions = pr2_apartment_context
+    task = RoboKudoQueryTask(query=query_for_a_waving_human)
+    build_perception_task(task, world, rclpy_node)
+
+    run_perception_task(task)
+
+    assert [designator.type for designator in task.answer] == [
+        report.class_label for report in robokudo_query_server.reports
+    ]
+
+
+def test_query_requests_one_frame_before_sending(
+    pr2_apartment_context, rclpy_node, robokudo_query_server, query_for_a_waving_human
+) -> None:
+    """
+    An optional camera supplies one frame before the query is sent.
+    """
+    world, view, extensions = pr2_apartment_context
+    task = RoboKudoQueryTask(query=query_for_a_waving_human)
+    chart = build_perception_task(task, world, rclpy_node)
+    observed_queries = []
+
+    def capture_frame() -> None:
+        """
+        Record how many queries arrived before the frame was requested.
+        """
+        observed_queries.append(len(robokudo_query_server.received_designators))
+
+    chart.context.add_extension(
+        extension=CameraFrameCapture(capture_frame=capture_frame)
+    )
+    run_perception_task(task)
+    task.on_tick()
+
+    assert observed_queries == [0]
+    assert len(robokudo_query_server.received_designators) == 1
+
+
+def test_robokudo_query_task_fails_when_the_pipeline_reports_nothing(
+    pr2_apartment_context, rclpy_node, query_server_reporting, query_for_a_waving_human
+):
+    """
+    Seeing nothing is an answer the plan can act on, so it reaches the chart as a failed
+    observation.
+    """
+    world, view, extensions = pr2_apartment_context
+    query_server_reporting([])
+    task = RoboKudoQueryTask(query=query_for_a_waving_human)
+    build_perception_task(task, world, rclpy_node)
+
+    task.on_start()
+
+    assert task.on_tick() == ObservationStateValue.FALSE
+
+
+def test_robokudo_query_task_survives_a_json_round_trip(
+    pr2_apartment_context, query_for_a_waving_human
+):
+    """
+    On the real robot the chart is serialized to the controller, so the query has to
+    arrive whole.
+    """
+    world, view, extensions = pr2_apartment_context
+    task = RoboKudoQueryTask(query=query_for_a_waving_human)
+
+    restored = from_json(to_json(task), **receiving_world_kwargs(deepcopy(world)))
+
+    assert restored.query == query_for_a_waving_human
 
 
 # %% a failed detection inside a plan
@@ -1117,8 +1286,8 @@ def test_a_detection_that_sees_nothing_lets_the_next_alternative_run(
 
     run_plan(plan, extensions)
 
-    assert not_seen.life_cycle_state == LifeCycleValues.FAILED
-    assert seen.life_cycle_state == LifeCycleValues.SUCCEEDED
+    assert not_seen.life_cycle_state == LifeCycleValue.FAILED
+    assert seen.life_cycle_state == LifeCycleValue.SUCCEEDED
 
 
 def test_a_detection_looks_only_inside_the_box_it_is_given(
@@ -1138,7 +1307,7 @@ def test_a_detection_looks_only_inside_the_box_it_is_given(
     with pytest.raises(MotionDidNotFinish):
         run_plan(detection, extensions)
 
-    assert detection.life_cycle_state == LifeCycleValues.FAILED
+    assert detection.life_cycle_state == LifeCycleValue.FAILED
 
 
 def test_a_detection_without_a_box_looks_as_far_to_every_side_of_the_robot(
@@ -1336,7 +1505,7 @@ def streamed_grasp(laundry_basket: LaundryBasket) -> HomogeneousTransformationMa
 
 def tick_until_observed(
     node: StatechartNode, timeout: timedelta = timedelta(seconds=10)
-) -> ObservationStateValues:
+) -> ObservationStateValue:
     """
     Tick a started node until it observes something, as its chart would.
 
@@ -1418,21 +1587,24 @@ def test_a_query_ended_without_a_grasp_fails_the_node(
 
     node.on_start()
 
-    assert tick_until_observed(node) == ObservationStateValues.FALSE
+    assert tick_until_observed(node) == ObservationStateValue.FALSE
     assert laundry_basket.laundry_grasp_pose is None
 
 
 def test_a_missing_doing_laundry_engine_is_reported(laundry_basket, rclpy_node) -> None:
     """
-    Without the engine the node gives up when it is built, instead of waiting forever.
+    Without the engine the node gives up when it would send its query, instead of
+    waiting forever.
     """
     pytest.importorskip("robokudo_msgs")
     node = LaundryGraspPerception(
         basket=laundry_basket, server_timeout=timedelta(seconds=1)
     )
+    build_perception_task(node, laundry_basket._world, rclpy_node)
+    node.on_start()
 
     with pytest.raises(PerceptionSourceUnavailable):
-        build_perception_task(node, laundry_basket._world, rclpy_node)
+        node.on_tick()
 
 
 # %% finding the laundry basket with RoboKudo's doing-laundry engine
@@ -1455,7 +1627,7 @@ def free_laundry_basket(cylinder_bot_world: World) -> LaundryBasket:
         )
 
 
-def find_basket(basket: LaundryBasket, ros_node: Node) -> ObservationStateValues:
+def find_basket(basket: LaundryBasket, ros_node: Node) -> ObservationStateValue:
     """
     Run a node finding `basket` until it observed something.
 
@@ -1554,7 +1726,220 @@ def test_finding_no_basket_fails_the_node(
 
     observation = find_basket(free_laundry_basket, rclpy_node)
 
-    assert observation == ObservationStateValues.FALSE
+    assert observation == ObservationStateValue.FALSE
     np.testing.assert_allclose(
         free_laundry_basket.root.global_pose.to_np(), expected_pose, atol=1e-9
     )
+
+
+# %% seats and the people on them
+
+
+@pytest.fixture
+def reported_region(pr2_apartment_context) -> Region:
+    """
+    A named seat place around the position the stand-in pipeline reports its objects at.
+    """
+    world, _, _ = pr2_apartment_context
+    return RegionSpecification.box(
+        "reported_region",
+        Scale(0.5, 0.5, 0.5),
+        parent_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(
+            *PERCEIVED_MILK_POSITION
+        ),
+    ).spawn(world)
+
+
+def seat_report(occupied: bool, seat_place: Region | None = None) -> ReportedObject:
+    """
+    :param occupied: Whether the pipeline saw someone sitting on the seat.
+    :param seat_place: The seat place of the world the pipeline identified the seat as,
+        None for a seat it detected on its own.
+    :return: A seat the stand-in pipeline reports at :data:`PERCEIVED_MILK_POSITION`.
+    """
+    return ReportedObject(
+        "",
+        PERCEIVED_MILK_POSITION,
+        uid="" if seat_place is None else seat_place.name.name,
+        attribute=[SeatQueryTerm.OCCUPIED if occupied else SeatQueryTerm.FREE],
+    )
+
+
+def run_seat_task(world: World, view, ros_node: Node) -> SeatPerceptionTask:
+    """
+    Build and run a seat task asking RoboKudo for the seats in view of ``view``.
+
+    :return: The task that ran.
+    """
+    task = SeatPerceptionTask(robot=view, answered_by=PerceptionSource.ROBOKUDO)
+    build_perception_task(task, world, ros_node)
+    run_perception_task(task)
+    return task
+
+
+def test_a_person_seen_on_a_seat_place_is_seated_there(
+    pr2_apartment_context, reported_region, rclpy_node, query_server_reporting
+):
+    world, view, extensions = pr2_apartment_context
+    query_server_reporting([seat_report(occupied=True, seat_place=reported_region)])
+
+    run_seat_task(world, view, rclpy_node)
+
+    [occupant] = Human.get_instances_in_region(reported_region)
+    np.testing.assert_allclose(
+        occupant.root.global_pose.position.to_np().flatten()[:3],
+        PERCEIVED_MILK_POSITION,
+        atol=1e-9,
+    )
+
+
+def test_a_seat_place_seen_free_loses_the_person_it_held(
+    pr2_apartment_context, reported_region, rclpy_node, query_server_reporting
+):
+    """
+    A person who left a seat since it was last looked at must not keep it occupied.
+    """
+    world, view, extensions = pr2_apartment_context
+    Human.get_annotation_specification(
+        "earlier_occupant", BodySpecification("earlier_occupant")
+    ).spawn(world, parent=reported_region)
+    query_server_reporting([seat_report(occupied=False, seat_place=reported_region)])
+
+    run_seat_task(world, view, rclpy_node)
+
+    assert Human.get_instances_in_region(reported_region) == []
+
+
+def test_a_person_on_a_seat_place_seen_occupied_stays(
+    pr2_apartment_context, reported_region, rclpy_node, query_server_reporting
+):
+    """
+    The person the world already holds on a seat seen occupied is kept, rather than
+    replaced by a newly seated one.
+    """
+    world, view, extensions = pr2_apartment_context
+    sitter = Human.get_annotation_specification(
+        "sitter", BodySpecification("sitter")
+    ).spawn(world, parent=reported_region)
+    query_server_reporting([seat_report(occupied=True, seat_place=reported_region)])
+
+    run_seat_task(world, view, rclpy_node)
+
+    assert Human.get_instances_in_region(reported_region) == [sitter]
+
+
+def test_people_off_the_reported_seats_are_left_alone(
+    pr2_apartment_context, reported_region, rclpy_node, query_server_reporting
+):
+    world, view, extensions = pr2_apartment_context
+    elsewhere = Human.get_annotation_specification(
+        "elsewhere", BodySpecification("elsewhere")
+    ).spawn(world)
+    query_server_reporting([seat_report(occupied=False, seat_place=reported_region)])
+
+    run_seat_task(world, view, rclpy_node)
+
+    assert world.get_semantic_annotations_by_type(Human) == [elsewhere]
+
+
+def test_a_detected_chair_is_added_with_a_seat_place_where_it_was_seen(
+    pr2_apartment_context, rclpy_node, query_server_reporting
+):
+    world, view, extensions = pr2_apartment_context
+    query_server_reporting([seat_report(occupied=False)])
+
+    run_seat_task(world, view, rclpy_node)
+
+    [chair] = world.get_semantic_annotations_by_type(Chair)
+    [seat_place] = chair.seat_places
+    np.testing.assert_allclose(
+        seat_place.global_pose.position.to_np().flatten()[:3],
+        PERCEIVED_MILK_POSITION,
+        atol=1e-9,
+    )
+
+
+def test_a_detected_chair_reaches_a_copy_of_the_world_with_its_seat_place(
+    pr2_apartment_context, rclpy_node, query_server_reporting
+):
+    """
+    Other processes, such as the perception pipeline, find a chair added to the world
+    together with its seat place.
+    """
+    world, view, extensions = pr2_apartment_context
+    query_server_reporting([seat_report(occupied=False)])
+
+    run_seat_task(world, view, rclpy_node)
+
+    [chair] = world.get_semantic_annotations_by_type(Chair)
+    copy = replayed(world)
+    assert [
+        seat_place.name
+        for seat_place in copy.get_semantic_annotation_by_id(chair.id).seat_places
+    ] == [seat_place.name for seat_place in chair.seat_places]
+
+
+def test_a_person_seen_on_a_detected_chair_is_seated_on_it(
+    pr2_apartment_context, rclpy_node, query_server_reporting
+):
+    world, view, extensions = pr2_apartment_context
+    query_server_reporting([seat_report(occupied=True)])
+
+    run_seat_task(world, view, rclpy_node)
+
+    [chair] = world.get_semantic_annotations_by_type(Chair)
+    [seat_place] = chair.seat_places
+    assert len(Human.get_instances_in_region(seat_place)) == 1
+
+
+def test_a_chair_seen_again_is_not_added_twice(
+    pr2_apartment_context, rclpy_node, query_server_reporting
+):
+    """
+    A chair reported where a chair of the world already has its seat place is that
+    chair, so scanning a room twice does not double its chairs.
+    """
+    world, view, extensions = pr2_apartment_context
+    query_server_reporting([seat_report(occupied=False)])
+
+    run_seat_task(world, view, rclpy_node)
+    run_seat_task(world, view, rclpy_node)
+
+    assert len(world.get_semantic_annotations_by_type(Chair)) == 1
+
+
+def test_the_seat_query_asks_for_seats(
+    pr2_apartment_context, rclpy_node, query_server_reporting
+):
+    world, view, extensions = pr2_apartment_context
+    server = query_server_reporting([])
+
+    run_seat_task(world, view, rclpy_node)
+
+    assert server.received_types == [SeatQueryTerm.SEAT]
+
+
+def test_seat_task_survives_a_json_round_trip(pr2_apartment_context):
+    world, view, extensions = pr2_apartment_context
+    receiving_world = deepcopy(world)
+    task = SeatPerceptionTask(robot=view, answered_by=PerceptionSource.ROBOKUDO)
+
+    restored = from_json(to_json(task), **receiving_world_kwargs(receiving_world))
+
+    assert type(restored) is SeatPerceptionTask
+    assert restored.answered_by == PerceptionSource.ROBOKUDO
+    assert restored.robot is receiving_world.get_world_entity_with_id_by_id(view.id)
+
+
+def test_detect_seats_action_asks_robokudo_on_the_real_robot(
+    pr2_apartment_context, reported_region
+) -> None:
+    world, view, extensions = pr2_apartment_context
+    plan = DetectSeatsAction(
+        look_targets=[Pose.from_xyz_rpy(reference_frame=reported_region)]
+    )
+    executor = robot_executor(extensions)
+    executor.prepare(statechart_of(executor, plan))
+
+    tasks = [node for node in plan.descendants if isinstance(node, SeatPerceptionTask)]
+    assert [task.answered_by for task in tasks] == [PerceptionSource.ROBOKUDO]

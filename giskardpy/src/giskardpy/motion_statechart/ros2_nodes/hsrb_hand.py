@@ -14,7 +14,7 @@ from enum import Enum
 from rclpy.task import Future
 from tmc_control_msgs.action import GripperApplyEffort
 
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.node import StatechartNode
 from giskardpy.motion_statechart.exceptions import NoHSRBHandEffort
 from giskardpy.motion_statechart.tasks.gripper import (
@@ -131,14 +131,14 @@ class HSRBHandActionServerTask(
         self._goal_rejected = not future.result().accepted
         super().goal_response_callback(future)
 
-    def on_tick(self) -> ObservationStateValues:
+    def on_tick(self) -> ObservationStateValue:
         """
         :return: ``TRUE`` once the hand stalled, whether or not its torque settled at
             :attr:`effort`, ``FALSE`` once the server rejected the goal, and
             ``UNKNOWN`` until then.
         """
         if self._goal_rejected:
-            return ObservationStateValues.FALSE
+            return ObservationStateValue.FALSE
         if self._result is None:
-            return ObservationStateValues.UNKNOWN
-        return ObservationStateValues.TRUE
+            return ObservationStateValue.UNKNOWN
+        return ObservationStateValue.TRUE

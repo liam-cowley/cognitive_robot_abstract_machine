@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 import open3d
-from krrood.ormatic.utils import classproperty
+from krrood.patterns.classproperty import classproperty
 from typing_extensions import TYPE_CHECKING
 
 from robokudo.exceptions import CameraPoseMissing, InvalidCameraObservation

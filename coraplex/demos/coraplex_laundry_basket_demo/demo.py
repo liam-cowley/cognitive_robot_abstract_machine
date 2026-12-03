@@ -43,7 +43,7 @@ from coraplex.robot_plans.actions.core.robot_body import (
 )
 from cramph.composites import RepeatUntil, Sequence, StatementNode
 from cramph.context import ContextExtension, StatechartContext
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.monitors import CountNodeResets
 from cramph.node import StatechartNode, SucceedsOnObservingTrue
 from cramph.statechart import Statechart
@@ -357,7 +357,7 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
     The T-shirt on top of the laundry in the basket.
     """
 
-    def on_tick(self) -> ObservationStateValues:
+    def on_tick(self) -> ObservationStateValue:
         """
         :meth:`StatechartNode.on_tick`, recording the grasp where the T-shirt lies now
         and observing true.
@@ -374,7 +374,7 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
                     x=x, y=y, z=z, pitch=math.pi / 2, reference_frame=world.root
                 )
             )
-        return ObservationStateValues.TRUE
+        return ObservationStateValue.TRUE
 
 
 # %% the scene
