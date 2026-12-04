@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from robokudo.analysis_engine import AnalysisEngineInterface
 from robokudo.annotators.cloth_grasp_points import ClothGraspPointAnnotator
-from robokudo.annotators.cloth_state_connector import ClothStateConnector
 from robokudo.annotators.cloth_stretch import ClothStretchAnnotator
 from robokudo.annotators.collection_reader import CollectionReaderAnnotator
 from robokudo.annotators.image_preprocessor import ImagePreprocessorAnnotator
@@ -27,8 +26,8 @@ from robokudo.pipeline import Pipeline
 
 class AnalysisEngine(AnalysisEngineInterface):
     """
-    Segments the T-shirt, finds its grasp points, its fold and how straight it is
-    stretched, and records them on the T-shirt in the world.
+    Segments the T-shirt and finds its grasp points, its fold and how straight it is
+    stretched.
     """
 
     def name(self) -> str:
@@ -49,7 +48,6 @@ class AnalysisEngine(AnalysisEngineInterface):
                 ClothGraspPointAnnotator(),
                 ClothFoldDetection().implementation(),
                 ClothStretchAnnotator(),
-                ClothStateConnector(),
             ]
         )
         return pipeline

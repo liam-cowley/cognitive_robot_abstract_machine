@@ -46,7 +46,11 @@ from robokudo.types.cv import Rect
 from robokudo.types.scene import ObjectHypothesis
 from robokudo.types.tshirt_keypoints import TShirtClassName, TShirtKeypointAnnotation
 from robokudo.utils.annotation_conversion import TShirtKeypoints2ODConverter
-from semantic_digital_twin.semantic_annotations.semantic_annotations import TShirt
+from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    LandmarkKnowledge,
+    TShirt,
+    TShirtLandmark,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.cloth import Side, TShirtKeypoint
 
@@ -559,12 +563,12 @@ def annotated_t_shirt_hypothesis(
     return t_shirt_hypothesis
 
 
-def test_the_t_shirt_records_its_keypoints_as_grasp_points(
+def test_the_t_shirt_records_its_keypoints_as_observed_landmarks(
     cas: CAS, annotated_t_shirt_hypothesis: ObjectHypothesis, perception_world: World
 ) -> None:
     """
-    The keypoints found on the T-shirt become the grasp points of its body's T-shirt
-    annotation.
+    The keypoints found on the T-shirt become observed landmarks of its body's T-shirt
+    annotation, each where the keypoint was placed.
     """
     with perception_world.modify_world():
         t_shirt = TShirt(
@@ -578,9 +582,20 @@ def test_the_t_shirt_records_its_keypoints_as_grasp_points(
 
     update_in_pipeline(TShirtKeypointConnector(), cas)
 
-    assert t_shirt.keypoint_grasp_points == [
-        detected.position for detected in annotation.keypoints
-    ]
+    expected = {
+        TShirtLandmark.from_keypoint(keypoint=detected.position.keypoint): (
+            detected.position.point.to_np()
+        )
+        for detected in annotation.keypoints
+    }
+    assert {
+        landmark_position.landmark for landmark_position in t_shirt.landmark_positions
+    } == set(expected)
+    for landmark_position in t_shirt.landmark_positions:
+        assert landmark_position.knowledge is LandmarkKnowledge.OBSERVED
+        np.testing.assert_allclose(
+            landmark_position.position.to_np(), expected[landmark_position.landmark]
+        )
 
 
 @pytest.mark.usefixtures("annotator_output_buffer", "annotated_t_shirt_hypothesis")

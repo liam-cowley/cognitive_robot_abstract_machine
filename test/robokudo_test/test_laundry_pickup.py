@@ -28,6 +28,7 @@ from robokudo.types.laundry import (
 from robokudo.types.scene import ObjectHypothesis
 from semantic_digital_twin.robots.hsrb import HSRBGripper
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Cloth,
     LaundryBasket,
 )
 from semantic_digital_twin.world import World
@@ -559,7 +560,7 @@ def test_the_grasp_is_shown_as_an_arrow_in_the_point_cloud(
     )
 
 
-# %% recording the grasp on the laundry basket in the world
+# %% recording the grasp on the laundry in the basket in the world
 
 
 @pytest.fixture
@@ -581,21 +582,41 @@ def laundry_basket(
 
 
 @pytest.mark.usefixtures("laundry")
-def test_the_laundry_basket_records_the_grasp_perception_found(
+def test_the_laundry_in_the_basket_records_the_grasp_perception_found(
     cas: CAS,
     basket: ObjectHypothesis,
     laundry_basket: LaundryBasket,
     grasp_annotator: LaundryGraspPoseAnnotator,
 ) -> None:
     """
-    The grasp on the laundry is recorded on the laundry basket.
+    The grasp on the laundry is recorded as the pinch on the laundry in the basket.
     """
     update_in_pipeline(grasp_annotator, cas)
     [grasp] = laundry_grasps(basket)
 
     update_in_pipeline(LaundryGraspConnector(), cas)
 
-    assert laundry_basket.laundry_grasp_pose is grasp.grasp_pose
+    assert laundry_basket.laundry.pinch_pose is grasp.grasp_pose
+
+
+@pytest.mark.usefixtures("laundry")
+def test_the_laundry_a_basket_holds_records_the_grasp_without_a_second_laundry(
+    cas: CAS,
+    basket: ObjectHypothesis,
+    laundry_basket: LaundryBasket,
+    grasp_annotator: LaundryGraspPoseAnnotator,
+) -> None:
+    """
+    A basket that holds laundry already keeps it, so every grasp lands on the same
+    cloth.
+    """
+    update_in_pipeline(grasp_annotator, cas)
+    update_in_pipeline(LaundryGraspConnector(), cas)
+    laundry = laundry_basket.laundry
+
+    update_in_pipeline(LaundryGraspConnector(), cas)
+
+    assert laundry_basket._world.get_semantic_annotations_by_type(Cloth) == [laundry]
 
 
 @pytest.mark.usefixtures("laundry")
@@ -615,7 +636,7 @@ def test_a_frame_without_a_grasp_keeps_the_grasp_found_before(
 
     update_in_pipeline(LaundryGraspConnector(), cas)
 
-    assert laundry_basket.laundry_grasp_pose is grasp.grasp_pose
+    assert laundry_basket.laundry.pinch_pose is grasp.grasp_pose
 
 
 @pytest.mark.usefixtures("laundry")

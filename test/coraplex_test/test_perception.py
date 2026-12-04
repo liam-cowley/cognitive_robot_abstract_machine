@@ -78,6 +78,7 @@ from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Bowl,
     Chair,
+    Cloth,
     Human,
     LaundryBasket,
     Milk,
@@ -1344,447 +1345,6 @@ def test_a_detection_needs_an_object_type_or_a_box(pr2_apartment_context) -> Non
         motion_nodes_of(DetectAction(technique=DetectionTechnique.TYPES), extensions)
 
 
-# %% the laundry grasp RoboKudo's doing-laundry engine records in the shared world
-
-
-@dataclass(kw_only=True)
-class GraspRecordingQueryServer:
-    """
-    Action server standing in for RoboKudo's doing-laundry engine: from when a query
-    arrives it records a fixed grasp on a basket of the world it shares, frame after
-    frame until the query is canceled, or, without a grasp, aborts the query at once.
-    """
-
-    basket: LaundryBasket
-    """
-    The basket in the shared world the grasp is recorded on.
-    """
-
-    world_T_grasp: HomogeneousTransformationMatrix | None
-    """
-    The grasp to record, None to record none.
-    """
-
-    frame_period: timedelta = field(default=timedelta(milliseconds=50))
-    """
-    How long the server waits between two frames it records the grasp in.
-    """
-
-    received_queries: list[str] = field(default_factory=list)
-    """
-    The names of the queries the server received, in order.
-    """
-
-    query_canceled: threading.Event = field(default_factory=threading.Event)
-    """
-    Set once a client canceled a streaming query.
-    """
-
-    stopped: threading.Event = field(default_factory=threading.Event)
-    """
-    Set once the server is stopped, which ends any stream still running.
-    """
-
-    node: Node = field(init=False)
-    """
-    The node the server lives on.
-    """
-
-    server: ActionServer = field(init=False)
-    """
-    The query action server.
-    """
-
-    executor: MultiThreadedExecutor = field(init=False)
-    """
-    The executor serving cancel requests while a query streams.
-    """
-
-    thread: threading.Thread = field(init=False)
-    """
-    The thread spinning :attr:`executor`.
-    """
-
-    def __post_init__(self) -> None:
-        self.node = rclpy.create_node("doing_laundry_stand_in")
-        self.server = ActionServer(
-            self.node,
-            get_action(DoingLaundryInterface.QUERY_ACTION_TYPE),
-            ROBOKUDO_QUERY_ACTION_NAME,
-            self.record_grasp,
-            callback_group=ReentrantCallbackGroup(),
-            cancel_callback=lambda cancel_request: CancelResponse.ACCEPT,
-        )
-        self.executor = MultiThreadedExecutor()
-        self.executor.add_node(self.node)
-        self.thread = threading.Thread(target=self.executor.spin, daemon=True)
-        self.thread.start()
-
-    @called_positionally
-    def record_grasp(self, goal_handle: ServerGoalHandle) -> Any:
-        """
-        Record :attr:`world_T_grasp` on :attr:`basket` in every frame until the query is
-        canceled, or abort it without one.
-
-        :param goal_handle: The query.
-        :return: The query's empty result.
-        """
-        self.received_queries.append(goal_handle.request.query)
-        result = get_action(DoingLaundryInterface.QUERY_ACTION_TYPE).Result()
-        if self.world_T_grasp is None:
-            goal_handle.abort()
-            return result
-        world = self.basket._world
-        while not goal_handle.is_cancel_requested and not self.stopped.is_set():
-            with world.modify_world():
-                self.basket.update_laundry_grasp_pose(self.world_T_grasp.pose)
-            time.sleep(self.frame_period.total_seconds())
-        self.query_canceled.set()
-        goal_handle.canceled()
-        return result
-
-    def stop(self) -> None:
-        """
-        End any stream and shut the server down.
-        """
-        self.stopped.set()
-        self.server.destroy()
-        self.executor.shutdown()
-        self.thread.join(timeout=2.0)
-        self.node.destroy_node()
-
-
-@pytest.fixture
-def doing_laundry_engine(rclpy_node, laundry_basket):
-    """
-    Start a stand-in doing-laundry engine recording whatever grasp a test asks it to on
-    the basket.
-    """
-    pytest.importorskip("robokudo_msgs")
-    started = []
-
-    def start(
-        world_T_grasp: HomogeneousTransformationMatrix | None,
-    ) -> GraspRecordingQueryServer:
-        """
-        :param world_T_grasp: The grasp to record, None to record none.
-        :return: The started engine.
-        """
-        server = GraspRecordingQueryServer(
-            basket=laundry_basket, world_T_grasp=world_T_grasp
-        )
-        started.append(server)
-        return server
-
-    yield start
-    for server in started:
-        server.stop()
-
-
-@pytest.fixture
-def recorded_grasp(laundry_basket: LaundryBasket) -> HomogeneousTransformationMatrix:
-    """
-    :return: A grasp on the laundry in the basket, in the basket's world frame.
-    """
-    return HomogeneousTransformationMatrix.from_xyz_rpy(
-        x=0.6, y=0.1, z=0.35, yaw=0.3, reference_frame=laundry_basket._world.root
-    )
-
-
-def tick_until_observed(
-    node: StatechartNode, timeout: timedelta = timedelta(seconds=10)
-) -> ObservationStateValue:
-    """
-    Tick a started node until it observes something, as its chart would.
-
-    :param node: The started node.
-    :param timeout: How long to tick before the test fails.
-    :return: The node's first observation.
-    """
-    deadline = time.monotonic() + timeout.total_seconds()
-    while (observation := node.on_tick()) is None:
-        if time.monotonic() > deadline:
-            pytest.fail(f"{node} observed nothing within {timeout}")
-        time.sleep(0.01)
-    return observation
-
-
-def test_the_grasp_the_engine_records_on_the_basket_is_observed(
-    laundry_basket, recorded_grasp, rclpy_node, doing_laundry_engine
-) -> None:
-    """
-    The node succeeds once the engine recorded its grasp on the basket.
-    """
-    doing_laundry_engine(world_T_grasp=recorded_grasp)
-    node = LaundryGraspPerception(basket=laundry_basket)
-    build_perception_task(node, laundry_basket._world, rclpy_node)
-
-    node.on_start()
-
-    assert tick_until_observed(node) == ObservationStateValue.TRUE
-    assert laundry_basket.laundry_grasp_pose.to_np().flatten().tolist() == (
-        pytest.approx(recorded_grasp.to_np().flatten().tolist())
-    )
-
-
-def test_a_grasp_recorded_before_the_query_is_not_taken_for_its_answer(
-    laundry_basket, recorded_grasp, rclpy_node, doing_laundry_engine
-) -> None:
-    """
-    A grasp the basket held before the query was sent is not the engine's answer, so a
-    query ended without a new grasp fails the node.
-    """
-    with laundry_basket._world.modify_world():
-        laundry_basket.update_laundry_grasp_pose(recorded_grasp.pose)
-    doing_laundry_engine(world_T_grasp=None)
-    node = LaundryGraspPerception(basket=laundry_basket)
-    build_perception_task(node, laundry_basket._world, rclpy_node)
-
-    node.on_start()
-
-    assert tick_until_observed(node) == ObservationStateValue.FALSE
-
-
-def test_the_engine_is_asked_for_its_t_shirt_pile_grasp(
-    laundry_basket, recorded_grasp, rclpy_node, doing_laundry_engine
-) -> None:
-    """
-    The grasp on the laundry is what the engine records after the T-shirt pile query.
-    """
-    engine = doing_laundry_engine(world_T_grasp=recorded_grasp)
-    node = LaundryGraspPerception(basket=laundry_basket)
-    build_perception_task(node, laundry_basket._world, rclpy_node)
-
-    node.on_start()
-    tick_until_observed(node)
-
-    assert engine.received_queries == [DoingLaundryInterface.T_SHIRT_PILE_QUERY]
-
-
-def test_ending_the_node_cancels_the_streaming_query(
-    laundry_basket, recorded_grasp, rclpy_node, doing_laundry_engine
-) -> None:
-    """
-    The engine streams until it is told to stop, so the node stops it once it is done.
-    """
-    engine = doing_laundry_engine(world_T_grasp=recorded_grasp)
-    node = LaundryGraspPerception(basket=laundry_basket)
-    build_perception_task(node, laundry_basket._world, rclpy_node)
-    node.on_start()
-    tick_until_observed(node)
-
-    node.on_end()
-
-    assert engine.query_canceled.wait(timeout=10.0)
-
-
-def test_a_query_ended_without_a_grasp_fails_the_node(
-    laundry_basket, rclpy_node, doing_laundry_engine
-) -> None:
-    """
-    A query the engine aborts before it recorded a grasp fails the node, instead of
-    leaving it waiting for a grasp that never comes.
-    """
-    doing_laundry_engine(world_T_grasp=None)
-    node = LaundryGraspPerception(basket=laundry_basket)
-    build_perception_task(node, laundry_basket._world, rclpy_node)
-
-    node.on_start()
-
-    assert tick_until_observed(node) == ObservationStateValue.FALSE
-    assert laundry_basket.laundry_grasp_pose is None
-
-
-def test_a_missing_doing_laundry_engine_is_reported(laundry_basket, rclpy_node) -> None:
-    """
-    Without the engine the node gives up when it would send its query, instead of
-    waiting forever.
-    """
-    pytest.importorskip("robokudo_msgs")
-    node = LaundryGraspPerception(
-        basket=laundry_basket, server_timeout=timedelta(seconds=1)
-    )
-    build_perception_task(node, laundry_basket._world, rclpy_node)
-    node.on_start()
-
-    with pytest.raises(PerceptionSourceUnavailable):
-        node.on_tick()
-
-
-# %% finding the laundry basket RoboKudo's doing-laundry engine records
-
-
-def record_basket(
-    *, world: World, name: str, world_root_T_basket: HomogeneousTransformationMatrix
-) -> LaundryBasket:
-    """
-    :return: A laundry basket recorded in ``world`` as the engine records one, standing
-        free.
-    """
-    with world.modify_world():
-        return LaundryBasket.create_with_new_body_in_world(
-            name=name,
-            world=world,
-            world_root_T_self=world_root_T_basket,
-            parent_connection_specification=Connection6DoFSpecification(),
-        )
-
-
-@pytest.fixture
-def recorded_basket(cylinder_bot_world: World) -> LaundryBasket:
-    """
-    :return: A laundry basket the engine recorded beside the robot, turned away from the
-        axes of the world.
-    """
-    return record_basket(
-        world=cylinder_bot_world,
-        name="laundry_basket",
-        world_root_T_basket=HomogeneousTransformationMatrix.from_xyz_rpy(
-            x=2.0, y=-1.0, z=0.125, yaw=0.5
-        ),
-    )
-
-
-def started_basket_search(world: World, ros_node: Node) -> LaundryBasketPerception:
-    """
-    :param world: The world shared with the engine.
-    :param ros_node: Node the engine is reached through.
-    :return: A started node finding the basket in `world`.
-    """
-    node = LaundryBasketPerception()
-    build_perception_task(node, world, ros_node)
-    node.on_start()
-    return node
-
-
-def test_the_basket_recorded_nearest_where_the_engine_saw_one_is_found(
-    recorded_basket, rclpy_node, query_server_reporting
-) -> None:
-    """
-    Of the baskets recorded in the world, the one nearest to where the engine saw a
-    basket is found.
-    """
-    world = recorded_basket._world
-    record_basket(
-        world=world,
-        name="earlier_laundry_basket",
-        world_root_T_basket=HomogeneousTransformationMatrix.from_xyz_rpy(
-            x=0.5, y=1.0, z=0.125
-        ),
-    )
-    query_server_reporting(
-        [ReportedObject(class_label="laundry basket", position=(2.05, -0.95, 0.13))]
-    )
-    node = started_basket_search(world, rclpy_node)
-
-    assert tick_until_observed(node) == ObservationStateValue.TRUE
-    assert node.found_basket is recorded_basket
-
-
-def test_of_several_baskets_seen_the_one_closest_to_the_robot_is_found(
-    recorded_basket, rclpy_node, query_server_reporting
-) -> None:
-    """
-    Where the engine sees several baskets, the robot drives only to the one closest to
-    it, whichever order the engine reports them in.
-    """
-    world = recorded_basket._world
-    closer_basket = record_basket(
-        world=world,
-        name="closer_laundry_basket",
-        world_root_T_basket=HomogeneousTransformationMatrix.from_xyz_rpy(
-            x=0.5, y=1.0, z=0.125
-        ),
-    )
-    query_server_reporting(
-        [
-            ReportedObject(class_label="laundry basket", position=(2.0, -1.0, 0.13)),
-            ReportedObject(class_label="laundry basket", position=(0.5, 1.0, 0.13)),
-        ]
-    )
-    node = started_basket_search(world, rclpy_node)
-
-    assert tick_until_observed(node) == ObservationStateValue.TRUE
-    assert node.found_basket is closer_basket
-
-
-def test_the_found_basket_stays_where_the_engine_recorded_it(
-    recorded_basket, rclpy_node, query_server_reporting
-) -> None:
-    """
-    The engine placed the basket where it saw it, so finding it does not move it.
-    """
-    expected_pose = recorded_basket.root.global_pose.to_np()
-    query_server_reporting(
-        [ReportedObject(class_label="laundry basket", position=(2.3, -0.8, 0.13))]
-    )
-    node = started_basket_search(recorded_basket._world, rclpy_node)
-
-    tick_until_observed(node)
-
-    np.testing.assert_allclose(
-        recorded_basket.root.global_pose.to_np(), expected_pose, atol=1e-9
-    )
-
-
-def test_a_basket_recorded_after_the_engine_answered_is_found(
-    cylinder_bot_world, rclpy_node, query_server_reporting
-) -> None:
-    """
-    The engine's world update may arrive after its answer, so the node waits for the
-    basket to be recorded.
-    """
-    query_server_reporting(
-        [ReportedObject(class_label="laundry basket", position=(2.0, -1.0, 0.13))]
-    )
-    node = started_basket_search(cylinder_bot_world, rclpy_node)
-    deadline = time.monotonic() + 1.0
-    while time.monotonic() < deadline:
-        assert node.on_tick() is None
-        time.sleep(0.01)
-
-    basket = record_basket(
-        world=cylinder_bot_world,
-        name="laundry_basket",
-        world_root_T_basket=HomogeneousTransformationMatrix.from_xyz_rpy(
-            x=2.0, y=-1.0, z=0.125
-        ),
-    )
-
-    assert tick_until_observed(node) == ObservationStateValue.TRUE
-    assert node.found_basket is basket
-
-
-def test_the_engine_is_asked_for_the_laundry_baskets_in_view(
-    recorded_basket, rclpy_node, query_server_reporting
-) -> None:
-    """
-    The baskets are what the engine answers the find-basket query with.
-    """
-    engine = query_server_reporting(
-        [ReportedObject(class_label="laundry basket", position=(2.3, -0.8, 0.13))]
-    )
-    node = started_basket_search(recorded_basket._world, rclpy_node)
-
-    tick_until_observed(node)
-
-    assert engine.received_queries == [DoingLaundryInterface.FIND_BASKET_QUERY]
-
-
-def test_finding_no_basket_fails_the_node(
-    recorded_basket, rclpy_node, query_server_reporting
-) -> None:
-    """
-    Where the engine sees no basket, the node fails without a basket, even if one is
-    recorded from earlier.
-    """
-    query_server_reporting([])
-    node = started_basket_search(recorded_basket._world, rclpy_node)
-
-    assert tick_until_observed(node) == ObservationStateValue.FALSE
-    assert node.found_basket is None
-
-
 # %% seats and the people on them
 
 
@@ -1996,3 +1556,426 @@ def test_detect_seats_action_asks_robokudo_on_the_real_robot(
 
     tasks = [node for node in plan.descendants if isinstance(node, SeatPerceptionTask)]
     assert [task.answered_by for task in tasks] == [PerceptionSource.ROBOKUDO]
+
+
+# %% the pinch RoboKudo's doing-laundry engine records on the laundry in the shared world
+
+
+@dataclass(kw_only=True)
+class GraspRecordingQueryServer:
+    """
+    Action server standing in for RoboKudo's doing-laundry engine: from when a query
+    arrives it records a fixed pinch on laundry of the world it shares, frame after
+    frame until the query is canceled, or, without a pinch, aborts the query at once.
+    """
+
+    laundry: Cloth
+    """
+    The laundry in the shared world the pinch is recorded on.
+    """
+
+    world_T_grasp: HomogeneousTransformationMatrix | None
+    """
+    The pinch to record, None to record none.
+    """
+
+    frame_period: timedelta = field(default=timedelta(milliseconds=50))
+    """
+    How long the server waits between two frames it records the pinch in.
+    """
+
+    received_queries: list[str] = field(default_factory=list)
+    """
+    The names of the queries the server received, in order.
+    """
+
+    query_canceled: threading.Event = field(default_factory=threading.Event)
+    """
+    Set once a client canceled a streaming query.
+    """
+
+    stopped: threading.Event = field(default_factory=threading.Event)
+    """
+    Set once the server is stopped, which ends any stream still running.
+    """
+
+    node: Node = field(init=False)
+    """
+    The node the server lives on.
+    """
+
+    server: ActionServer = field(init=False)
+    """
+    The query action server.
+    """
+
+    executor: MultiThreadedExecutor = field(init=False)
+    """
+    The executor serving cancel requests while a query streams.
+    """
+
+    thread: threading.Thread = field(init=False)
+    """
+    The thread spinning :attr:`executor`.
+    """
+
+    def __post_init__(self) -> None:
+        self.node = rclpy.create_node("doing_laundry_stand_in")
+        self.server = ActionServer(
+            self.node,
+            get_action(DoingLaundryInterface.QUERY_ACTION_TYPE),
+            ROBOKUDO_QUERY_ACTION_NAME,
+            self.record_grasp,
+            callback_group=ReentrantCallbackGroup(),
+            cancel_callback=lambda cancel_request: CancelResponse.ACCEPT,
+        )
+        self.executor = MultiThreadedExecutor()
+        self.executor.add_node(self.node)
+        self.thread = threading.Thread(target=self.executor.spin, daemon=True)
+        self.thread.start()
+
+    @called_positionally
+    def record_grasp(self, goal_handle: ServerGoalHandle) -> Any:
+        """
+        Record :attr:`world_T_grasp` as the pinch on :attr:`laundry` in every frame
+        until the query is canceled, or abort it without one.
+
+        :param goal_handle: The query.
+        :return: The query's empty result.
+        """
+        self.received_queries.append(goal_handle.request.query)
+        result = get_action(DoingLaundryInterface.QUERY_ACTION_TYPE).Result()
+        if self.world_T_grasp is None:
+            goal_handle.abort()
+            return result
+        world = self.laundry._world
+        while not goal_handle.is_cancel_requested and not self.stopped.is_set():
+            with world.modify_world():
+                self.laundry.update_pinch_pose(pinch_pose=self.world_T_grasp.pose)
+            time.sleep(self.frame_period.total_seconds())
+        self.query_canceled.set()
+        goal_handle.canceled()
+        return result
+
+    def stop(self) -> None:
+        """
+        End any stream and shut the server down.
+        """
+        self.stopped.set()
+        self.server.destroy()
+        self.executor.shutdown()
+        self.thread.join(timeout=2.0)
+        self.node.destroy_node()
+
+
+@pytest.fixture
+def doing_laundry_engine(rclpy_node, laundry):
+    """
+    Start a stand-in doing-laundry engine recording whatever pinch a test asks it to on
+    the laundry.
+    """
+    pytest.importorskip("robokudo_msgs")
+    started = []
+
+    def start(
+        world_T_grasp: HomogeneousTransformationMatrix | None,
+    ) -> GraspRecordingQueryServer:
+        """
+        :param world_T_grasp: The pinch to record, None to record none.
+        :return: The started engine.
+        """
+        server = GraspRecordingQueryServer(laundry=laundry, world_T_grasp=world_T_grasp)
+        started.append(server)
+        return server
+
+    yield start
+    for server in started:
+        server.stop()
+
+
+@pytest.fixture
+def laundry(laundry_basket: LaundryBasket) -> Cloth:
+    """
+    :return: The laundry in the basket, a cloth without collision geometry.
+    """
+    world = laundry_basket._world
+    body = BodySpecification(name="laundry").spawn(world, parent=laundry_basket.root)
+    with world.modify_world():
+        cloth = Cloth(root=body)
+        world.add_semantic_annotation(cloth)
+    return cloth
+
+
+@pytest.fixture
+def recorded_grasp(laundry: Cloth) -> HomogeneousTransformationMatrix:
+    """
+    :return: A pinch on the laundry, in its world frame.
+    """
+    return HomogeneousTransformationMatrix.from_xyz_rpy(
+        x=0.6, y=0.1, z=0.35, yaw=0.3, reference_frame=laundry._world.root
+    )
+
+
+def tick_until_observed(
+    node: StatechartNode, timeout: timedelta = timedelta(seconds=10)
+) -> ObservationStateValue:
+    """
+    Tick a started node until it observes something, as its chart would.
+
+    :param node: The started node.
+    :param timeout: How long to tick before the test fails.
+    :return: The node's first observation.
+    """
+    deadline = time.monotonic() + timeout.total_seconds()
+    while (observation := node.on_tick()) is None:
+        if time.monotonic() > deadline:
+            pytest.fail(f"{node} observed nothing within {timeout}")
+        time.sleep(0.01)
+    return observation
+
+
+def test_the_pinch_the_engine_records_on_the_laundry_is_observed(
+    laundry, recorded_grasp, rclpy_node, doing_laundry_engine
+) -> None:
+    """
+    The node succeeds once the engine recorded its pinch on the laundry.
+    """
+    doing_laundry_engine(world_T_grasp=recorded_grasp)
+    node = LaundryGraspPerception(laundry=laundry)
+    build_perception_task(node, laundry._world, rclpy_node)
+
+    node.on_start()
+
+    assert tick_until_observed(node) == ObservationStateValue.TRUE
+    assert laundry.pinch_pose.to_np().flatten().tolist() == (
+        pytest.approx(recorded_grasp.to_np().flatten().tolist())
+    )
+
+
+def test_a_pinch_recorded_before_the_query_is_not_taken_for_its_answer(
+    laundry, recorded_grasp, rclpy_node, doing_laundry_engine
+) -> None:
+    """
+    A pinch the laundry held before the query was sent is not the engine's answer, so a
+    query ended without a new pinch fails the node.
+    """
+    with laundry._world.modify_world():
+        laundry.update_pinch_pose(pinch_pose=recorded_grasp.pose)
+    doing_laundry_engine(world_T_grasp=None)
+    node = LaundryGraspPerception(laundry=laundry)
+    build_perception_task(node, laundry._world, rclpy_node)
+
+    node.on_start()
+
+    assert tick_until_observed(node) == ObservationStateValue.FALSE
+
+
+def test_the_engine_is_asked_for_its_t_shirt_pile_grasp(
+    laundry, recorded_grasp, rclpy_node, doing_laundry_engine
+) -> None:
+    """
+    The pinch on the laundry is what the engine records after the T-shirt pile query.
+    """
+    engine = doing_laundry_engine(world_T_grasp=recorded_grasp)
+    node = LaundryGraspPerception(laundry=laundry)
+    build_perception_task(node, laundry._world, rclpy_node)
+
+    node.on_start()
+    tick_until_observed(node)
+
+    assert engine.received_queries == [DoingLaundryInterface.T_SHIRT_PILE_QUERY]
+
+
+def test_ending_the_node_cancels_the_streaming_query(
+    laundry, recorded_grasp, rclpy_node, doing_laundry_engine
+) -> None:
+    """
+    The engine streams until it is told to stop, so the node stops it once it is done.
+    """
+    engine = doing_laundry_engine(world_T_grasp=recorded_grasp)
+    node = LaundryGraspPerception(laundry=laundry)
+    build_perception_task(node, laundry._world, rclpy_node)
+    node.on_start()
+    tick_until_observed(node)
+
+    node.on_end()
+
+    assert engine.query_canceled.wait(timeout=10.0)
+
+
+def test_a_query_ended_without_a_grasp_fails_the_node(
+    laundry, rclpy_node, doing_laundry_engine
+) -> None:
+    """
+    A query the engine aborts before it recorded a pinch fails the node, instead of
+    leaving it waiting for a pinch that never comes.
+    """
+    doing_laundry_engine(world_T_grasp=None)
+    node = LaundryGraspPerception(laundry=laundry)
+    build_perception_task(node, laundry._world, rclpy_node)
+
+    node.on_start()
+
+    assert tick_until_observed(node) == ObservationStateValue.FALSE
+    assert laundry.pinch_pose is None
+
+
+def test_a_missing_doing_laundry_engine_is_reported(laundry, rclpy_node) -> None:
+    """
+    Without the engine the node gives up when it would send its query, instead of
+    waiting forever.
+    """
+    pytest.importorskip("robokudo_msgs")
+    node = LaundryGraspPerception(laundry=laundry, server_timeout=timedelta(seconds=1))
+    build_perception_task(node, laundry._world, rclpy_node)
+    node.on_start()
+
+    with pytest.raises(PerceptionSourceUnavailable):
+        node.on_tick()
+
+
+# %% finding the laundry basket RoboKudo's doing-laundry engine records
+
+
+def record_basket(
+    *, world: World, name: str, world_root_T_basket: HomogeneousTransformationMatrix
+) -> LaundryBasket:
+    """
+    :return: A laundry basket recorded in ``world`` as the engine records one, standing
+        free.
+    """
+    with world.modify_world():
+        return LaundryBasket.create_with_new_body_in_world(
+            name=name,
+            world=world,
+            world_root_T_self=world_root_T_basket,
+            parent_connection_specification=Connection6DoFSpecification(),
+        )
+
+
+@pytest.fixture
+def recorded_basket(cylinder_bot_world: World) -> LaundryBasket:
+    """
+    :return: A laundry basket the engine recorded beside the robot, turned away from the
+        axes of the world.
+    """
+    return record_basket(
+        world=cylinder_bot_world,
+        name="laundry_basket",
+        world_root_T_basket=HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=2.0, y=-1.0, z=0.125, yaw=0.5
+        ),
+    )
+
+
+def started_basket_search(world: World, ros_node: Node) -> LaundryBasketPerception:
+    """
+    :param world: The world shared with the engine.
+    :param ros_node: Node the engine is reached through.
+    :return: A started node finding the basket in `world`.
+    """
+    node = LaundryBasketPerception()
+    build_perception_task(node, world, ros_node)
+    node.on_start()
+    return node
+
+
+def test_the_basket_recorded_nearest_where_the_engine_saw_one_is_found(
+    recorded_basket, rclpy_node, query_server_reporting
+) -> None:
+    """
+    Of the baskets recorded in the world, the one nearest to where the engine saw a
+    basket is found.
+    """
+    world = recorded_basket._world
+    record_basket(
+        world=world,
+        name="earlier_laundry_basket",
+        world_root_T_basket=HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=0.5, y=1.0, z=0.125
+        ),
+    )
+    query_server_reporting(
+        [ReportedObject(class_label="laundry basket", position=(2.05, -0.95, 0.13))]
+    )
+    node = started_basket_search(world, rclpy_node)
+
+    assert tick_until_observed(node) == ObservationStateValue.TRUE
+    assert node.found_basket is recorded_basket
+
+
+def test_the_found_basket_stays_where_the_engine_recorded_it(
+    recorded_basket, rclpy_node, query_server_reporting
+) -> None:
+    """
+    The engine placed the basket where it saw it, so finding it does not move it.
+    """
+    expected_pose = recorded_basket.root.global_pose.to_np()
+    query_server_reporting(
+        [ReportedObject(class_label="laundry basket", position=(2.3, -0.8, 0.13))]
+    )
+    node = started_basket_search(recorded_basket._world, rclpy_node)
+
+    tick_until_observed(node)
+
+    np.testing.assert_allclose(
+        recorded_basket.root.global_pose.to_np(), expected_pose, atol=1e-9
+    )
+
+
+def test_a_basket_recorded_after_the_engine_answered_is_found(
+    cylinder_bot_world, rclpy_node, query_server_reporting
+) -> None:
+    """
+    The engine's world update may arrive after its answer, so the node waits for the
+    basket to be recorded.
+    """
+    query_server_reporting(
+        [ReportedObject(class_label="laundry basket", position=(2.0, -1.0, 0.13))]
+    )
+    node = started_basket_search(cylinder_bot_world, rclpy_node)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        assert node.on_tick() is None
+        time.sleep(0.01)
+
+    basket = record_basket(
+        world=cylinder_bot_world,
+        name="laundry_basket",
+        world_root_T_basket=HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=2.0, y=-1.0, z=0.125
+        ),
+    )
+
+    assert tick_until_observed(node) == ObservationStateValue.TRUE
+    assert node.found_basket is basket
+
+
+def test_the_engine_is_asked_for_the_laundry_baskets_in_view(
+    recorded_basket, rclpy_node, query_server_reporting
+) -> None:
+    """
+    The baskets are what the engine answers the find-basket query with.
+    """
+    engine = query_server_reporting(
+        [ReportedObject(class_label="laundry basket", position=(2.3, -0.8, 0.13))]
+    )
+    node = started_basket_search(recorded_basket._world, rclpy_node)
+
+    tick_until_observed(node)
+
+    assert engine.received_queries == [DoingLaundryInterface.FIND_BASKET_QUERY]
+
+
+def test_finding_no_basket_fails_the_node(
+    recorded_basket, rclpy_node, query_server_reporting
+) -> None:
+    """
+    Where the engine sees no basket, the node fails without a basket, even if one is
+    recorded from earlier.
+    """
+    query_server_reporting([])
+    node = started_basket_search(recorded_basket._world, rclpy_node)
+
+    assert tick_until_observed(node) == ObservationStateValue.FALSE
+    assert node.found_basket is None

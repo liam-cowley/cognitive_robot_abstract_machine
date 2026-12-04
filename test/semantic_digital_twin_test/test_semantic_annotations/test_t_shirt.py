@@ -1,5 +1,6 @@
 """
-Tests for the T-shirt: a perceivable, non-rigid object made of a kind of fabric.
+Tests for the T-shirt: a perceivable cloth made of a kind of fabric, known by where its
+landmarks lie.
 """
 
 from __future__ import annotations
@@ -19,61 +20,32 @@ from semantic_digital_twin.semantic_annotations.mixins import (
     IsNonRigid,
     IsPerceivable,
 )
-from semantic_digital_twin.semantic_annotations.semantic_annotations import TShirt
+from semantic_digital_twin.semantic_annotations.exceptions import (
+    LandmarkPositionUnknown,
+)
+from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Cloth,
+    LandmarkKnowledge,
+    TShirt,
+    TShirtLandmark,
+    TShirtLandmarkPosition,
+)
+from semantic_digital_twin.specifications.connections import (
+    Connection6DoFSpecification,
+)
+from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.cloth import (
     ClothElasticity,
-    ClothFold,
-    ClothGraspPoints,
     Cotton,
     Fabric,
     GarmentFile,
-    TShirtKeypoint,
-    TShirtKeypointPosition,
 )
+from semantic_digital_twin.world_description.world_entity import Body
 
 # %% fixtures
-
-
-@pytest.fixture
-def fold(t_shirt: TShirt) -> ClothFold:
-    """
-    :return: A fold in the T-shirt, in its world's frame.
-    """
-    return ClothFold(
-        fold_point=Point3(0.4, 0.1, 0.75, reference_frame=t_shirt._world.root),
-        unfold_target=Point3(0.4, 0.3, 0.73, reference_frame=t_shirt._world.root),
-    )
-
-
-@pytest.fixture
-def grasp_points(t_shirt: TShirt) -> ClothGraspPoints:
-    """
-    :return: Two points to take the T-shirt by, in its world's frame.
-    """
-    return ClothGraspPoints(
-        left_grasp_point=Point3(0.5, 0.2, 0.74, reference_frame=t_shirt._world.root),
-        right_grasp_point=Point3(0.5, -0.2, 0.74, reference_frame=t_shirt._world.root),
-    )
-
-
-@pytest.fixture
-def keypoint_grasp_points(t_shirt: TShirt) -> list[TShirtKeypointPosition]:
-    """
-    :return: Both shoulders of the T-shirt, in its world's frame.
-    """
-    return [
-        TShirtKeypointPosition(
-            keypoint=TShirtKeypoint.SHOULDER_LEFT,
-            point=Point3(0.5, 0.2, 0.74, reference_frame=t_shirt._world.root),
-            confidence=0.9,
-        ),
-        TShirtKeypointPosition(
-            keypoint=TShirtKeypoint.SHOULDER_RIGHT,
-            point=Point3(0.5, -0.2, 0.74, reference_frame=t_shirt._world.root),
-            confidence=0.6,
-        ),
-    ]
 
 
 @pytest.fixture
@@ -94,6 +66,13 @@ def test_a_t_shirt_is_non_rigid(t_shirt: TShirt) -> None:
     A T-shirt is declared as changing its shape.
     """
     assert isinstance(t_shirt, IsNonRigid)
+
+
+def test_a_t_shirt_is_a_cloth(t_shirt: TShirt) -> None:
+    """
+    A T-shirt is taken hold of like any cloth, by the pinch perception found on it.
+    """
+    assert isinstance(t_shirt, Cloth)
 
 
 def test_a_t_shirt_is_made_of_cotton(t_shirt: TShirt) -> None:
@@ -241,159 +220,228 @@ def test_a_t_shirt_keeps_its_cloth_sheet_after_a_database_roundtrip(
     assert restored.cloth_sheet.fabric == t_shirt.cloth_sheet.fabric
 
 
-# %% unfolding
+# %% landmarks
 
 
-def test_a_t_shirt_has_no_grasp_points_or_fold_until_perceived(t_shirt: TShirt) -> None:
+@pytest.fixture
+def gripper(t_shirt: TShirt) -> Body:
     """
-    Nothing is known about how to unfold a T-shirt perception has not looked at.
+    :return: A gripper free to move in the T-shirt's world, at its origin.
     """
-    assert t_shirt.grasp_points is None
-    assert t_shirt.fold is None
+    world = t_shirt._world
+    return BodySpecification(
+        name="gripper", connection_specification=Connection6DoFSpecification()
+    ).spawn(world)
 
 
-def test_a_t_shirt_records_the_grasp_points_perception_found(
-    t_shirt: TShirt, grasp_points: ClothGraspPoints
-) -> None:
+@pytest.fixture
+def observation(t_shirt: TShirt) -> list[TShirtLandmarkPosition]:
     """
-    The grasp points perception reports are recorded on the T-shirt.
+    :return: The shoulders and the hem corners of the T-shirt, seen lying spread out
+        with its left shoulder at the origin of its world.
     """
-    with t_shirt._world.modify_world():
-        t_shirt.update_grasp_points(grasp_points)
+    root = t_shirt._world.root
+    return [
+        TShirtLandmarkPosition(
+            landmark=landmark, position=Point3(x, y, 0.0, reference_frame=root)
+        )
+        for landmark, x, y in [
+            (TShirtLandmark.RIGHT_HEM, -0.6, -0.4),
+            (TShirtLandmark.RIGHT_SHOULDER, 0.0, -0.4),
+            (TShirtLandmark.LEFT_SHOULDER, 0.0, 0.0),
+            (TShirtLandmark.LEFT_HEM, -0.6, 0.0),
+        ]
+    ]
 
-    assert t_shirt.grasp_points is grasp_points
 
-
-def test_a_t_shirt_records_the_fold_perception_found(
-    t_shirt: TShirt, fold: ClothFold
-) -> None:
+@pytest.fixture
+def observed_t_shirt(
+    t_shirt: TShirt, observation: list[TShirtLandmarkPosition]
+) -> TShirt:
     """
-    The fold perception reports is recorded on the T-shirt.
-    """
-    with t_shirt._world.modify_world():
-        t_shirt.update_fold(fold)
-
-    assert t_shirt.fold is fold
-
-
-def test_a_t_shirt_forgets_its_fold_once_it_lies_flat(
-    t_shirt: TShirt, fold: ClothFold
-) -> None:
-    """
-    Perception reporting no fold clears the one recorded before.
-    """
-    with t_shirt._world.modify_world():
-        t_shirt.update_fold(fold)
-        t_shirt.update_fold(None)
-
-    assert t_shirt.fold is None
-
-
-def test_a_t_shirt_keeps_its_unfolding_state_after_a_json_roundtrip(
-    t_shirt: TShirt, grasp_points: ClothGraspPoints, fold: ClothFold
-) -> None:
-    """
-    The grasp points and the fold travel with the T-shirt when it is serialized, as
-    worlds do to synchronize.
+    :return: The T-shirt, after :func:`observation` was merged into it.
     """
     with t_shirt._world.modify_world():
-        t_shirt.update_grasp_points(grasp_points)
-        t_shirt.update_fold(fold)
-    serialized = t_shirt.to_json()
-    tracker = WorldEntityWithIDKwargsTracker.from_world(t_shirt._world)
+        t_shirt.merge_observation(observation=observation)
+    return t_shirt
+
+
+def observed_position(
+    observation: list[TShirtLandmarkPosition], landmark: TShirtLandmark
+) -> Point3:
+    """
+    :param observation: Landmarks an observation saw.
+    :param landmark: One of them.
+    :return: Where the observation saw it.
+    """
+    [position] = [
+        landmark_position.position
+        for landmark_position in observation
+        if landmark_position.landmark is landmark
+    ]
+    return position
+
+
+def test_a_t_shirt_knows_a_landmark_where_an_observation_saw_it(
+    observed_t_shirt: TShirt, observation: list[TShirtLandmarkPosition]
+) -> None:
+    """
+    After an observation, every landmark it saw lies where it saw it, as observed.
+    """
+    for landmark_position in observation:
+        known = observed_t_shirt.landmark_position(landmark=landmark_position.landmark)
+        assert known.position is landmark_position.position
+        assert known.knowledge is LandmarkKnowledge.OBSERVED
+
+
+def test_an_observation_keeps_the_landmarks_it_did_not_see_as_predicted(
+    observed_t_shirt: TShirt, observation: list[TShirtLandmarkPosition]
+) -> None:
+    """
+    An observation that sees only the left shoulder keeps the hem where it was seen
+    before, since an arm or a fold may have hidden it, but no longer as observed.
+    """
+    [left_shoulder] = [
+        landmark_position
+        for landmark_position in observation
+        if landmark_position.landmark is TShirtLandmark.LEFT_SHOULDER
+    ]
+    with observed_t_shirt._world.modify_world():
+        observed_t_shirt.merge_observation(observation=[left_shoulder])
+
+    hem = observed_t_shirt.landmark_position(landmark=TShirtLandmark.LEFT_HEM)
+    assert hem.position is observed_position(observation, TShirtLandmark.LEFT_HEM)
+    assert hem.knowledge is LandmarkKnowledge.PREDICTED
+    assert (
+        observed_t_shirt.landmark_position(
+            landmark=TShirtLandmark.LEFT_SHOULDER
+        ).knowledge
+        is LandmarkKnowledge.OBSERVED
+    )
+
+
+def test_a_landmark_nobody_saw_is_unknown(t_shirt: TShirt) -> None:
+    """
+    A T-shirt nobody observed has no landmark position to ask for.
+    """
+    with pytest.raises(LandmarkPositionUnknown):
+        t_shirt.landmark_position(landmark=TShirtLandmark.LEFT_HEM)
+
+
+def test_a_forgotten_landmark_is_unknown(observed_t_shirt: TShirt) -> None:
+    """
+    Once forgotten, a landmark has no position to ask for.
+    """
+    with observed_t_shirt._world.modify_world():
+        observed_t_shirt.forget_landmarks(landmarks=[TShirtLandmark.LEFT_HEM])
+
+    with pytest.raises(LandmarkPositionUnknown):
+        observed_t_shirt.landmark_position(landmark=TShirtLandmark.LEFT_HEM)
+
+
+def test_a_held_landmark_moves_with_the_gripper_and_the_others_stay(
+    observed_t_shirt: TShirt,
+    observation: list[TShirtLandmarkPosition],
+    gripper: Body,
+) -> None:
+    """
+    The landmark within the grasp radius of the gripper moves wherever the gripper
+    moves; the landmarks further away stay where they lie.
+    """
+    lift = 0.3
+    world = observed_t_shirt._world
+    with world.modify_world():
+        held = observed_t_shirt.hold_landmarks_near(
+            grasp_point=Point3(reference_frame=gripper), radius=0.03
+        )
+
+    gripper.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
+        z=lift, reference_frame=world.root
+    )
+
+    assert held == [TShirtLandmark.LEFT_SHOULDER]
+    for landmark_position in observation:
+        expected = landmark_position.position.to_np()[:3] + [
+            0.0,
+            0.0,
+            lift if landmark_position.landmark in held else 0.0,
+        ]
+        known = observed_t_shirt.landmark_position(landmark=landmark_position.landmark)
+        assert numpy.allclose(
+            world.transform(known.position, world.root).to_np()[:3], expected
+        )
+
+
+def test_a_released_landmark_stays_where_the_gripper_let_go_of_it(
+    observed_t_shirt: TShirt, gripper: Body
+) -> None:
+    """
+    Once the gripper lets go, the landmark it held stays where it was let go of,
+    predicted to lie there, however the gripper moves on.
+    """
+    world = observed_t_shirt._world
+    with world.modify_world():
+        observed_t_shirt.hold_landmarks_near(
+            grasp_point=Point3(reference_frame=gripper), radius=0.03
+        )
+    gripper.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
+        z=0.3, reference_frame=world.root
+    )
+    released_at = gripper.global_transform.position.to_np()
+
+    with world.modify_world():
+        observed_t_shirt.release_landmarks_held_by(holding_frame=gripper)
+    gripper.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
+        z=0.6, reference_frame=world.root
+    )
+
+    shoulder = observed_t_shirt.landmark_position(landmark=TShirtLandmark.LEFT_SHOULDER)
+    assert shoulder.position.reference_frame is world.root
+    assert shoulder.knowledge is LandmarkKnowledge.PREDICTED
+    assert numpy.allclose(shoulder.position.to_np(), released_at)
+
+
+def test_a_t_shirt_keeps_its_landmarks_after_a_json_roundtrip(
+    observed_t_shirt: TShirt, observation: list[TShirtLandmarkPosition]
+) -> None:
+    """
+    The landmarks travel with the T-shirt when it is serialized, as worlds do to
+    synchronize.
+    """
+    serialized = observed_t_shirt.to_json()
+    tracker = WorldEntityWithIDKwargsTracker.from_world(observed_t_shirt._world)
 
     restored = TShirt.from_json(data=serialized, **tracker.create_kwargs())
 
-    assert numpy.allclose(
-        restored.grasp_points.left_grasp_point.to_np(),
-        grasp_points.left_grasp_point.to_np(),
-    )
-    assert numpy.allclose(
-        restored.grasp_points.right_grasp_point.to_np(),
-        grasp_points.right_grasp_point.to_np(),
-    )
-    assert numpy.allclose(restored.fold.fold_point.to_np(), fold.fold_point.to_np())
-    assert numpy.allclose(
-        restored.fold.unfold_target.to_np(), fold.unfold_target.to_np()
-    )
+    for landmark_position in observation:
+        copied = restored.landmark_position(landmark=landmark_position.landmark)
+        assert copied.knowledge is landmark_position.knowledge
+        assert numpy.allclose(
+            copied.position.to_np(), landmark_position.position.to_np()
+        )
 
 
-def test_a_t_shirt_keeps_its_unfolding_state_after_a_database_roundtrip(
-    t_shirt: TShirt,
-    grasp_points: ClothGraspPoints,
-    fold: ClothFold,
+def test_a_t_shirt_keeps_its_landmarks_after_a_database_roundtrip(
+    observed_t_shirt: TShirt,
+    observation: list[TShirtLandmarkPosition],
     in_memory_session_maker: sessionmaker[Session],
 ) -> None:
     """
-    The grasp points and the fold are stored with the T-shirt and restored from the
-    database.
+    The landmarks are stored with the T-shirt and restored from the database.
     """
-    with t_shirt._world.modify_world():
-        t_shirt.update_grasp_points(grasp_points)
-        t_shirt.update_fold(fold)
-    stored_t_shirt = to_dao(t_shirt)
+    stored_t_shirt = to_dao(observed_t_shirt)
     with in_memory_session_maker() as session:
         session.add(stored_t_shirt)
         session.commit()
         session.expunge_all()
         restored = session.scalar(select(type(stored_t_shirt))).from_dao()
 
-    assert numpy.allclose(
-        restored.grasp_points.left_grasp_point.to_np(),
-        grasp_points.left_grasp_point.to_np(),
-    )
-    assert numpy.allclose(restored.fold.fold_point.to_np(), fold.fold_point.to_np())
-
-
-# %% keypoints as grasp points
-
-
-def test_a_t_shirt_has_no_keypoint_grasp_points_until_perception_finds_them(
-    t_shirt: TShirt,
-) -> None:
-    """
-    A T-shirt nobody looked at has no keypoints to take it by.
-    """
-    assert t_shirt.keypoint_grasp_points == []
-
-
-def test_a_t_shirt_records_the_keypoints_perception_found_as_grasp_points(
-    t_shirt: TShirt, keypoint_grasp_points: list[TShirtKeypointPosition]
-) -> None:
-    """
-    The keypoints perception last found are the T-shirt's keypoint grasp points.
-    """
-    with t_shirt._world.modify_world():
-        t_shirt.update_keypoint_grasp_points(
-            keypoint_grasp_points=keypoint_grasp_points
-        )
-
-    assert t_shirt.keypoint_grasp_points == keypoint_grasp_points
-
-
-def test_a_t_shirt_keeps_its_keypoint_grasp_points_after_a_json_roundtrip(
-    t_shirt: TShirt, keypoint_grasp_points: list[TShirtKeypointPosition]
-) -> None:
-    """
-    The keypoints travel with the T-shirt when it is serialized, as worlds do to
-    synchronize.
-    """
-    with t_shirt._world.modify_world():
-        t_shirt.update_keypoint_grasp_points(
-            keypoint_grasp_points=keypoint_grasp_points
-        )
-    serialized = t_shirt.to_json()
-    tracker = WorldEntityWithIDKwargsTracker.from_world(t_shirt._world)
-
-    restored = TShirt.from_json(data=serialized, **tracker.create_kwargs())
-
     assert [
-        (position.keypoint, position.confidence)
-        for position in restored.keypoint_grasp_points
-    ] == [
-        (position.keypoint, position.confidence) for position in keypoint_grasp_points
-    ]
-    assert numpy.allclose(
-        [position.point.to_np() for position in restored.keypoint_grasp_points],
-        [position.point.to_np() for position in keypoint_grasp_points],
-    )
+        landmark_position.landmark for landmark_position in restored.landmark_positions
+    ] == [landmark_position.landmark for landmark_position in observation]
+    for restored_position, landmark_position in zip(
+        restored.landmark_positions, observation
+    ):
+        assert numpy.allclose(
+            restored_position.position.to_np(), landmark_position.position.to_np()
+        )

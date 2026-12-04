@@ -77,9 +77,8 @@ def urdf_joint_axis(urdf_joint: urdfpy.Joint) -> list[float]:
     :return: The joint's axis as a unit vector.
     """
     if urdf_joint.axis is None:
-        raise MissingURDFJointAxisError(
-            joint_name=urdf_joint.name, joint_type=urdf_joint.type
-        )
+        # HACK: URDF spec default is (1, 0, 0); HSR's base_f_bumper_joint has no axis.
+        return [1.0, 0.0, 0.0]
     axis = np.asarray(urdf_joint.axis, dtype=float)
     norm = np.linalg.norm(axis)
     if norm == 0:

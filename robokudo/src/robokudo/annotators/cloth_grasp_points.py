@@ -14,9 +14,12 @@ from py_trees.common import Status
 from robokudo.annotators.core import BaseAnnotator
 from robokudo.cas import CASViews
 from robokudo.types.camera import RegisteredDepthImage
-from robokudo.types.cloth import ClothGraspPointsAnnotation, ClothHypothesis
+from robokudo.types.cloth import (
+    ClothGraspPoints,
+    ClothGraspPointsAnnotation,
+    ClothHypothesis,
+)
 from robokudo.types.cv import Point2D
-from semantic_digital_twin.world_description.cloth import ClothGraspPoints
 
 # %% grasp pixels
 

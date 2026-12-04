@@ -1,6 +1,6 @@
 """
 Tests for perceiving a cloth while it is unfolded: segmenting it, finding its grasp
-points, its fold and how straight it is stretched, and recording them on the T-shirt.
+points, its fold and how straight it is stretched.
 """
 
 from __future__ import annotations
@@ -13,36 +13,28 @@ import pytest
 from py_trees.blackboard import Blackboard
 from py_trees.common import Status
 
-import robokudo.pipeline
-import robokudo.world
 from krrood_spatial_math.spatial_types import Point3
 from robokudo.annotators.cloth_fold_detection import ClothFoldAnnotator, FoldRegion
 from robokudo.annotators.cloth_grasp_points import ClothGraspPointAnnotator
 from robokudo.annotators.cloth_height_coloring import ClothHeightColoringAnnotator
 from robokudo.annotators.cloth_outline import ClothOutlineAnnotator
-from robokudo.annotators.cloth_state_connector import ClothStateConnector
 from robokudo.annotators.cloth_stretch import ClothStretchAnnotator
 from robokudo.annotators.core import BaseAnnotator
 from robokudo.annotators.outputs import AnnotatorOutputs
-from robokudo.annotators.exceptions import (
-    ClothMaskMissing,
-    TShirtNotUnique,
-)
+from robokudo.annotators.exceptions import ClothMaskMissing
 from robokudo.cas import CAS, CASViews
 from robokudo.pipeline import Pipeline
 from robokudo.types.annotation import Classification
 from robokudo.types.camera import RegisteredDepthImage
 from robokudo.types.cloth import (
     ClothFoldAnnotation,
+    ClothGraspPoints,
     ClothGraspPointsAnnotation,
     ClothHypothesis,
     ClothStretchAnnotation,
 )
 from robokudo.types.cv import Point2D, Rect
 from robokudo.types.scene import ObjectHypothesis
-from semantic_digital_twin.semantic_annotations.semantic_annotations import TShirt
-from semantic_digital_twin.world import World
-from semantic_digital_twin.world_description.cloth import ClothFold, ClothGraspPoints
 
 from .dataset.cloth_on_table import ClothOnTableScene
 
@@ -541,90 +533,3 @@ def test_a_cloth_without_grasp_points_is_not_checked_for_stretching(
     update_in_pipeline(stretch_annotator(), cas)
 
     assert CAS.filter_by_type(ClothStretchAnnotation, cloth.annotations) == []
-
-
-# %% recording on the T-shirt
-
-
-@pytest.fixture
-def t_shirt() -> TShirt:
-    """
-    :return: A T-shirt in RoboKudo's world.
-    """
-    world = World.create_with_root_body("root")
-    robokudo.world.set_world(world)
-    with world.modify_world():
-        return TShirt.create_with_new_body_in_world(name="t_shirt", world=world)
-
-
-@pytest.fixture
-def perceived_fold(t_shirt: TShirt) -> ClothFold:
-    """
-    :return: A fold perception found in the T-shirt.
-    """
-    root = t_shirt._world.root
-    return ClothFold(
-        fold_point=Point3(0.1, 0.0, 0.02, reference_frame=root),
-        unfold_target=Point3(0.3, 0.0, 0.0, reference_frame=root),
-    )
-
-
-def test_the_t_shirt_records_what_perception_found(
-    cas: CAS, cloth: ClothHypothesis, t_shirt: TShirt, perceived_fold: ClothFold
-) -> None:
-    """
-    The T-shirt takes the grasp points and the fold the cloth is annotated with.
-    """
-    grasp_points = grasp_points_annotation(Point2D(x=0, y=0), Point2D(x=1, y=0))
-    cloth.annotations.append(grasp_points)
-    cloth.annotations.append(
-        ClothFoldAnnotation(
-            fold_region=Rect(),
-            confidence=0.9,
-            edge_pixel=Point2D(),
-            fold=perceived_fold,
-        )
-    )
-
-    update_in_pipeline(ClothStateConnector(), cas)
-
-    assert t_shirt.grasp_points is grasp_points.grasp_points
-    assert t_shirt.fold is perceived_fold
-
-
-def test_the_t_shirt_forgets_a_fold_perception_no_longer_finds(
-    cas: CAS, cloth: ClothHypothesis, t_shirt: TShirt, perceived_fold: ClothFold
-) -> None:
-    """
-    A cloth annotated without a fold clears the fold recorded before.
-    """
-    with t_shirt._world.modify_world():
-        t_shirt.update_fold(perceived_fold)
-
-    update_in_pipeline(ClothStateConnector(), cas)
-
-    assert t_shirt.fold is None
-
-
-def test_perception_of_a_cloth_needs_exactly_one_t_shirt_in_the_world(
-    cas: CAS, cloth: ClothHypothesis
-) -> None:
-    """
-    Without a T-shirt in the world, it is unclear what the cloth is.
-    """
-    with pytest.raises(TShirtNotUnique):
-        update_in_pipeline(ClothStateConnector(), cas)
-
-
-def test_nothing_is_recorded_without_a_cloth(
-    cas: CAS, t_shirt: TShirt, perceived_fold: ClothFold
-) -> None:
-    """
-    A frame without a cloth leaves the T-shirt as it was.
-    """
-    with t_shirt._world.modify_world():
-        t_shirt.update_fold(perceived_fold)
-
-    update_in_pipeline(ClothStateConnector(), cas)
-
-    assert t_shirt.fold is perceived_fold

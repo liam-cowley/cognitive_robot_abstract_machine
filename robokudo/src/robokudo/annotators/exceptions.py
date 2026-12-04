@@ -169,27 +169,6 @@ class ClothMaskMissing(RoboKudoError, ValueError):
         return f"enable 'precision_mode' of {self.annotator_name}."
 
 
-@dataclass
-class TShirtNotUnique(RoboKudoError, LookupError):
-    """
-    The world does not hold exactly one T-shirt for perception to report about.
-    """
-
-    t_shirt_count: int
-    """
-    How many T-shirts the world holds.
-    """
-
-    def error_message(self) -> str:
-        return (
-            f"The world holds {self.t_shirt_count} T-shirts, so it is unclear which "
-            f"one perception sees."
-        )
-
-    def suggest_correction(self) -> str:
-        return "add exactly one T-shirt to the world before running the pipeline."
-
-
 # %% laundry pickup
 @dataclass
 class CameraImageAxisVertical(RoboKudoError, ValueError):

@@ -40,8 +40,8 @@ class Subtree(SubtreeInterface):
     """
     In a single frame, detects the surface plane and the T-shirts on it, places each
     shirt's keypoints on the surface, records each shirt as a :class:`TShirt` whose
-    grasp points are its keypoints, and answers the query with the shirts, each keypoint
-    a pose named after it together with the detector's confidence in it.
+    landmarks are its keypoints, and answers the query with the shirts, each keypoint a
+    pose named after it together with the detector's confidence in it.
     """
 
     keypoint_model_directory: Path

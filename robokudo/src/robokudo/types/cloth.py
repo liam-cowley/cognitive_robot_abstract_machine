@@ -12,7 +12,7 @@ import numpy.typing as npt
 from robokudo.types.core import Annotation
 from robokudo.types.cv import Point2D, Rect
 from robokudo.types.scene import ObjectHypothesis
-from semantic_digital_twin.world_description.cloth import ClothFold, ClothGraspPoints
+from krrood_spatial_math.spatial_types import Point3
 
 # %% the cloth
 
@@ -38,6 +38,42 @@ class ClothHypothesis(ObjectHypothesis):
 
 
 # %% unfolding
+
+
+@dataclass(kw_only=True)
+class ClothGraspPoints:
+    """
+    The two points a pair of grippers takes a crumpled cloth by to lift it and shake it
+    out, as perception last found them.
+    """
+
+    left_grasp_point: Point3
+    """
+    The grasp point on the left of the cloth, as the camera sees it.
+    """
+
+    right_grasp_point: Point3
+    """
+    The grasp point on the right of the cloth, as the camera sees it.
+    """
+
+
+@dataclass(kw_only=True)
+class ClothFold:
+    """
+    A fold in a cloth lying on a surface, and where to lay its folded-over part to
+    unfold it, as perception last found them.
+    """
+
+    fold_point: Point3
+    """
+    The middle of the folded-over part of the cloth, where a gripper takes it.
+    """
+
+    unfold_target: Point3
+    """
+    Where the gripper lays the folded-over part down so that the cloth lies flat.
+    """
 
 
 @dataclass(kw_only=True)

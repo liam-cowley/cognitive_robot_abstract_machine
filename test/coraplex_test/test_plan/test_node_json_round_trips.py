@@ -79,8 +79,8 @@ from cramph.node import StatechartNode
 from semantic_digital_twin.datastructures.definitions import GripperState, TorsoState
 from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Cloth,
     LaundryBasket,
-    Human,
     CuttingKnife,
     Door,
     Elevator,
@@ -95,6 +95,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
 from krrood_spatial_math.spatial_types import Pose, Pose2D
 from semantic_digital_twin.world import World
 from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
     RegionSpecification,
 )
 from semantic_digital_twin.specifications.connections import (
@@ -205,14 +206,19 @@ def _seat_region(world: World) -> Region:
     ).spawn(world)
 
 
-def _laundry_basket(world: World) -> LaundryBasket:
+def _laundry(world: World) -> Cloth:
     """
-    :return: A laundry basket, added to ``world``.
+    :return: The laundry in a laundry basket, both added to ``world``.
     """
     with world.modify_world():
-        return LaundryBasket.create_with_new_body_in_world(
+        basket = LaundryBasket.create_with_new_body_in_world(
             name="laundry_basket", world=world
         )
+    body = BodySpecification(name="laundry").spawn(world, parent=basket.root)
+    with world.modify_world():
+        laundry = Cloth(root=body)
+        world.add_semantic_annotation(laundry)
+    return laundry
 
 
 # %% nodes of the cases
@@ -442,9 +448,7 @@ def _navigation_and_perception_cases() -> list[ActionRoundTripCase]:
         ),
         ActionRoundTripCase(
             perception.LaundryGraspPerception,
-            lambda world: [
-                perception.LaundryGraspPerception(basket=_laundry_basket(world))
-            ],
+            lambda world: [perception.LaundryGraspPerception(laundry=_laundry(world))],
         ),
         ActionRoundTripCase(
             perception.RoboKudoQueryTask,

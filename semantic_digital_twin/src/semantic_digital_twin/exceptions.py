@@ -1907,6 +1907,45 @@ class InvalidScanPattern(UsageError):
 
 
 @dataclass
+class SensorTurnedTooLittleToMeasureItsLoadError(UsageError):
+    """
+    Raised when readings cannot tell a force/torque sensor's load from the constant it
+    reads besides it, because the sensor was held at one orientation throughout.
+    """
+
+    readings_recorded: int
+    """
+    How many readings the measurement was given.
+    """
+
+    condition_number: float
+    """
+    How badly the readings condition the measurement.
+    """
+
+    maximum_condition_number: float
+    """
+    How badly they were allowed to condition it.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"{self.readings_recorded} readings condition the load measurement at "
+            f"{self.condition_number:.0f}, more than the "
+            f"{self.maximum_condition_number:.0f} allowed: gravity pulls along nearly "
+            f"the same sensor axes throughout them, so the weight of the load and the "
+            f"constant the sensor reads besides it explain each other."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Record readings at orientations that differ: turn the sensor through the "
+            "range of two of its axes, holding it still and out of contact wherever a "
+            "reading is taken."
+        )
+
+
+@dataclass
 class MissingWorldError(UsageError):
     """
     Raised when trying to access a world that is None, but a world is required for the
@@ -2685,36 +2724,3 @@ class ObjectHasNoWidthWithoutCollision(UsageError):
 
     def suggest_correction(self) -> str:
         return "Give the body collision geometry, or state the width yourself."
-
-
-@dataclass
-class LaundryGraspNotPerceived(UsageError):
-    """
-    Raised when a grasp on the laundry in a basket is asked for before perception found
-    where to take hold of it.
-    """
-
-    basket_name: PrefixedName
-    """
-    Name of the laundry basket whose laundry was to be grasped.
-    """
-
-    def error_message(self) -> str:
-        return f"Perception has not found where to take hold of the laundry in {self.basket_name}."
-
-    def suggest_correction(self) -> str:
-        return "Perceive the laundry in the basket before grasping it."
-
-
-@dataclass
-class NoClothInWorld(UsageError):
-    """
-    Raised when a grasp on laundry is asked for while the world holds no cloth to take
-    hold of.
-    """
-
-    def error_message(self) -> str:
-        return "The world holds no cloth to take hold of."
-
-    def suggest_correction(self) -> str:
-        return "Annotate the laundry as cloth before grasping it."

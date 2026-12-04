@@ -37,7 +37,6 @@ from semantic_digital_twin.semantic_annotations.mixins import (
 )
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
-    RotationMatrix,
 )
 from krrood_spatial_math.spatial_types import Pose, Point3
 from semantic_digital_twin.world import World
@@ -47,8 +46,9 @@ from semantic_digital_twin.world_description.geometry import (
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Chair,
-    LaundryBasket,
+    Cloth,
     Human,
+    LaundryBasket,
 )
 from semantic_digital_twin.specifications.kinematic_structure_entities import (
     BodySpecification,
@@ -253,25 +253,6 @@ class Detection:
     """
     Where the perception source saw the object.
     """
-
-    @classmethod
-    def from_designator(
-        cls,
-        *,
-        designator: ObjectDesignator,
-        semantic_annotation: type[SemanticAnnotation],
-        world: World,
-    ) -> Self:
-        """
-        :param designator: An object RoboKudo reported, with at least one pose.
-        :param semantic_annotation: The annotation the object is identified as.
-        :param world: The world holding the frame the pose is stamped in.
-        :return: The object, seen at the first pose of `designator`.
-        """
-        return cls(
-            semantic_annotation=semantic_annotation,
-            pose=RoboKudoQuerying.pose_in(world, designator.pose[0]),
-        )
 
     def apply_to(
         self, world: World, trust_orientation: bool = True
@@ -512,13 +493,10 @@ class RoboKudoPerception(RoboKudoQuerying, PerceptionInterface):
         designators = self.ask(
             ObjectDesignator(type=query.semantic_annotation.__name__.lower())
         )
-        # identified as the queried annotation: a classifying pipeline's objects were
-        # narrowed to it, and a localizing one answered where the queried object is
         return [
-            Detection.from_designator(
-                designator=designator,
+            Detection(
                 semantic_annotation=query.semantic_annotation,
-                world=query.world,
+                pose=self.pose_in(query.world, designator.pose[0]),
             )
             for designator in designators
             if designator.pose and self._can_be_requested_object(designator, query)
@@ -1209,14 +1187,15 @@ class LaundryGraspPerception(
 ):
     """
     Statechart node that asks RoboKudo's doing-laundry engine where to take hold of the
-    laundry in a basket the engine recorded in the world it shares, and observes the
-    first grasp the engine records on the basket after the query. Ending the node
-    cancels the query.
+    laundry in a basket and observes the first pinch the engine records on the laundry
+    in the world it shares after the query. Ending the node cancels the query.
     """
 
-    basket: LaundryBasket
+    laundry: Cloth
     """
-    The basket whose laundry to take hold of, as the engine recorded it.
+    The laundry to take hold of, such as the
+    :attr:`~semantic_digital_twin.semantic_annotations.semantic_annotations.LaundryBasket.laundry`
+    of a basket the engine recorded.
     """
 
     server_timeout: timedelta = field(default=timedelta(seconds=10))
@@ -1234,9 +1213,9 @@ class LaundryGraspPerception(
     Whether the node started since it last sent its query.
     """
 
-    _grasp_before_query: Pose | None = field(init=False, default=None, repr=False)
+    _pinch_before_query: Pose | None = field(init=False, default=None, repr=False)
     """
-    The grasp the basket held when the query was sent, which the engine has to replace.
+    The pinch the laundry held when the query was sent, which the engine has to replace.
     """
 
     @classproperty
@@ -1256,7 +1235,7 @@ class LaundryGraspPerception(
     def _send_query(self) -> None:
         """
         Send the query, connected to RoboKudo's query action the first time, and remember
-        the grasp the basket holds before it.
+        the pinch the laundry holds before it.
 
         :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
             within :attr:`server_timeout`.
@@ -1269,14 +1248,14 @@ class LaundryGraspPerception(
                 ),
                 server_timeout=self.server_timeout,
             )
-        self._grasp_before_query = self.basket.laundry_grasp_pose
+        self._pinch_before_query = self.laundry.pinch_pose
         self._query.send()
         self._query_due = False
 
     def on_tick(self) -> ObservationStateValue | None:
         """
         :meth:`StatechartNode.on_tick`, sending the query once started and observing true
-        once the engine recorded a grasp on the basket and false once the query ended
+        once the engine recorded a pinch on the laundry and false once the query ended
         without one.
 
         :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
@@ -1285,29 +1264,29 @@ class LaundryGraspPerception(
         if self._query_due:
             self._send_query()
             return None
-        grasp = self.basket.laundry_grasp_pose
-        if grasp is not None and grasp is not self._grasp_before_query:
+        pinch = self.laundry.pinch_pose
+        if pinch is not None and pinch is not self._pinch_before_query:
             world = self.context.world
-            world_T_grasp = world.transform(grasp, world.root)
+            world_T_pinch = world.transform(pinch, world.root)
             logger.info(
-                f"RoboKudo recorded a grasp on the laundry at "
-                f"x={float(world_T_grasp.x):.2f} y={float(world_T_grasp.y):.2f} "
-                f"z={float(world_T_grasp.z):.2f} in {world.root.name}."
+                f"RoboKudo recorded a pinch on the laundry at "
+                f"x={float(world_T_pinch.x):.2f} y={float(world_T_pinch.y):.2f} "
+                f"z={float(world_T_pinch.z):.2f} in {world.root.name}."
             )
             return ObservationStateValue.TRUE
-        # Reading the grasp from the query's result instead, which the engine answers
+        # Reading the pinch from the query's result instead, which the engine answers
         # the streaming query with once it is canceled:
         # if self._query.has_ended and self._query.result.result().result.res:
         #     [designator] = self._query.result.result().result.res
         #     world = self.context.world
         #     with world.modify_world():
-        #         self.basket.update_laundry_grasp_pose(
-        #             RoboKudoQuerying.pose_in(world, designator.pose[0])
+        #         self.laundry.update_pinch_pose(
+        #             pinch_pose=RoboKudoQuerying.pose_in(world, designator.pose[0])
         #         )
         #     return ObservationStateValue.TRUE
         if self._query.was_rejected or self._query.has_ended:
             logger.warning(
-                "RoboKudo ended the T-shirt pile query without recording a grasp."
+                "RoboKudo ended the T-shirt pile query without recording a pinch."
             )
             return ObservationStateValue.FALSE
         return None

@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing_extensions import Iterable, Iterator, Self, TYPE_CHECKING
+from enum import StrEnum
+
+from typing_extensions import Iterable, Self, TYPE_CHECKING
 
 
 import math
 
 import numpy as np
-import trimesh
 
 from krrood.patterns.classproperty import classproperty
 from krrood.symbolic_math import symbolic_math
@@ -29,10 +30,12 @@ from semantic_digital_twin.exceptions import (
     InvalidHingeActiveAxis,
     MissingSemanticAnnotationError,
     MissingMovableJointError,
-    LaundryGraspNotPerceived,
-    NoClothInWorld,
 )
 from semantic_digital_twin.reasoning.predicates import InsideOf
+from semantic_digital_twin.semantic_annotations.exceptions import (
+    LandmarkPositionUnknown,
+    PinchNotPerceived,
+)
 from semantic_digital_twin.robots.exceptions import MissingMobileBaseError
 from semantic_digital_twin.robots.robot_part_mixins import HasMobileBase
 from semantic_digital_twin.semantic_annotations.part_whole import (
@@ -76,12 +79,10 @@ from krrood_spatial_math.spatial_types import (
 )
 from krrood_spatial_math.spatial_types import Pose, RotationMatrix
 from semantic_digital_twin.world_description.cloth import (
-    ClothFold,
-    ClothGraspPoints,
     ClothSheet,
     Cotton,
     Fabric,
-    TShirtKeypointPosition,
+    TShirtKeypoint,
 )
 from semantic_digital_twin.world_description.connections import (
     FixedConnection,
@@ -98,7 +99,6 @@ from semantic_digital_twin.world_description.shape_collection import (
 from semantic_digital_twin.world_description.world_entity import (
     SemanticAnnotation,
     Body,
-    Region,
 )
 from semantic_digital_twin.world_description.world_modification import (
     synchronized_attribute_modification,
@@ -118,6 +118,9 @@ if TYPE_CHECKING:
     from semantic_digital_twin.world import World
     from semantic_digital_twin.world_description.graph_of_convex_sets.boxes import (
         PlanarGraphOfBoundingBoxes,
+    )
+    from semantic_digital_twin.world_description.world_entity import (
+        KinematicStructureEntity,
     )
 
 
@@ -820,6 +823,13 @@ class Bedroom(Room): ...
 class Bathroom(Room): ...
 
 
+@dataclass(eq=False, kw_only=True)
+class Laundryroom(Room):
+    """
+    A room for washing, drying and ironing laundry.
+    """
+
+
 @dataclass(eq=False)
 class LivingRoom(Room): ...
 
@@ -1378,11 +1388,66 @@ class WallDecor(Decor):
     """
 
 
-@dataclass(eq=False)
-class Cloth(IsGraspable):
+@dataclass(eq=False, kw_only=True)
+class Cloth(IsNonRigid, IsGraspable):
     """
-    A piece of fabric, such as a towel or a rag.
+    A piece of cloth, taken hold of by a pinch from above where perception last found
+    one, since its shape changes with every touch.
     """
+
+    pinch_pose: Pose | None = field(default=None, hash=False)
+    """
+    Where perception last found to pinch the cloth, on its surface, approached along the
+    pose's x-axis and closed along its y-axis, or ``None`` before it found one.
+    """
+
+    pinch_depth: float = 0.02
+    """
+    How far past :attr:`pinch_pose`, along its approach, the fingers close, in metres.
+    """
+
+    @synchronized_attribute_modification
+    def update_pinch_pose(self, *, pinch_pose: Pose | None) -> None:
+        """
+        Record where perception last found to pinch the cloth.
+
+        :param pinch_pose: The pinch, or ``None`` if perception found none.
+        """
+        self.pinch_pose = pinch_pose
+
+    def pinch_grasp(self, *, turned_about_approach: bool = False) -> GraspCandidate:
+        """
+        :param turned_about_approach: Whether the grasp is turned half a turn about its
+            approach, closing along the same line from the other side, which a gripper
+            with two equal fingers takes alike.
+        :return: The grasp at :attr:`pinch_pose`, moved :attr:`pinch_depth` along its
+            approach.
+        :raises PinchNotPerceived: If perception has not found where to pinch the cloth.
+        """
+        if self.pinch_pose is None:
+            raise PinchNotPerceived(cloth=self)
+        world = self._world
+        world_T_pinch = world.transform(
+            self.pinch_pose, world.root
+        ).homogeneous_matrix @ HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=self.pinch_depth, roll=math.pi if turned_about_approach else 0.0
+        )
+        return GraspCandidate(self, world.transform(world_T_pinch.pose, self.root))
+
+    def default_grasp_candidates(self) -> list[GraspCandidate]:
+        """
+        :meth:`IsGraspable.default_grasp_candidates` of a cloth, whose shape no
+        grasp could be placed on without perception.
+
+        :return: The :meth:`pinch_grasp`, then the same turned half a turn about its
+            approach; none before perception found where to pinch the cloth.
+        """
+        if self.pinch_pose is None:
+            return []
+        return [
+            self.pinch_grasp(turned_about_approach=turned_about_approach)
+            for turned_about_approach in [False, True]
+        ]
 
 
 @dataclass(eq=False)
@@ -1981,71 +2046,276 @@ class CoffeeMachine(HasRootBody):
 # %% garments
 
 
-@dataclass(eq=False)
-class TShirt(IsNonRigid, IsPerceivable):
+class TShirtLandmark(StrEnum):
     """
-    A T-shirt.
+    The points that outline a T-shirt lying spread out, as in the T-shirt model of Miller
+    et al., *A Geometric Approach to Robotic Laundry Folding* (IJRR 2012). Left and right
+    are the wearer's. The members follow the outline from the right hem corner over the
+    collar to the left hem corner.
     """
 
-    fabric: Fabric = field(default_factory=Cotton, hash=False, kw_only=True)
+    RIGHT_HEM = "right_hem"
+    """
+    Where the hem meets the right side seam.
+    """
+
+    RIGHT_ARMPIT = "right_armpit"
+    """
+    Where the right side seam meets the seam under the right sleeve.
+    """
+
+    RIGHT_SLEEVE_BOTTOM = "right_sleeve_bottom"
+    """
+    Where the right cuff meets the seam under the right sleeve.
+    """
+
+    RIGHT_SLEEVE_TOP = "right_sleeve_top"
+    """
+    Where the right cuff meets the seam over the right sleeve.
+    """
+
+    RIGHT_SHOULDER = "right_shoulder"
+    """
+    The point of the right shoulder seam above the right armpit, where the sleeve
+    begins.
+    """
+
+    RIGHT_COLLAR = "right_collar"
+    """
+    Where the neckline meets the right shoulder seam.
+    """
+
+    LEFT_COLLAR = "left_collar"
+    """
+    Where the neckline meets the left shoulder seam.
+    """
+
+    LEFT_SHOULDER = "left_shoulder"
+    """
+    The point of the left shoulder seam above the left armpit, where the sleeve begins.
+    """
+
+    LEFT_SLEEVE_TOP = "left_sleeve_top"
+    """
+    Where the left cuff meets the seam over the left sleeve.
+    """
+
+    LEFT_SLEEVE_BOTTOM = "left_sleeve_bottom"
+    """
+    Where the left cuff meets the seam under the left sleeve.
+    """
+
+    LEFT_ARMPIT = "left_armpit"
+    """
+    Where the left side seam meets the seam under the left sleeve.
+    """
+
+    LEFT_HEM = "left_hem"
+    """
+    Where the hem meets the left side seam.
+    """
+
+    @classmethod
+    def from_keypoint(cls, *, keypoint: TShirtKeypoint) -> TShirtLandmark:
+        """
+        :param keypoint: A keypoint the T-shirt keypoint model finds.
+        :return: The landmark at the keypoint.
+
+        .. note::
+           The model cannot tell the front of a T-shirt from its back, so it names the
+           sides by where they lie in the image instead of by the wearer.
+        """
+        match keypoint:
+            case TShirtKeypoint.SHOULDER_LEFT:
+                return cls.LEFT_SHOULDER
+            case TShirtKeypoint.NECK_LEFT:
+                return cls.LEFT_COLLAR
+            case TShirtKeypoint.NECK_RIGHT:
+                return cls.RIGHT_COLLAR
+            case TShirtKeypoint.SHOULDER_RIGHT:
+                return cls.RIGHT_SHOULDER
+            case TShirtKeypoint.SLEEVE_RIGHT_TOP:
+                return cls.RIGHT_SLEEVE_TOP
+            case TShirtKeypoint.SLEEVE_RIGHT_BOTTOM:
+                return cls.RIGHT_SLEEVE_BOTTOM
+            case TShirtKeypoint.ARMPIT_RIGHT:
+                return cls.RIGHT_ARMPIT
+            case TShirtKeypoint.WAIST_RIGHT:
+                return cls.RIGHT_HEM
+            case TShirtKeypoint.WAIST_LEFT:
+                return cls.LEFT_HEM
+            case TShirtKeypoint.ARMPIT_LEFT:
+                return cls.LEFT_ARMPIT
+            case TShirtKeypoint.SLEEVE_LEFT_BOTTOM:
+                return cls.LEFT_SLEEVE_BOTTOM
+            case TShirtKeypoint.SLEEVE_LEFT_TOP:
+                return cls.LEFT_SLEEVE_TOP
+
+
+class LandmarkKnowledge(StrEnum):
+    """
+    How the position of a landmark of a garment is known.
+    """
+
+    OBSERVED = "observed"
+    """
+    The latest observation of the garment saw the landmark there.
+    """
+
+    PREDICTED = "predicted"
+    """
+    The landmark was last seen elsewhere, and is expected there from what happened to
+    the garment since, such as being carried by a gripper.
+    """
+
+
+@dataclass(kw_only=True)
+class TShirtLandmarkPosition:
+    """
+    Where a landmark of a T-shirt lies.
+    """
+
+    landmark: TShirtLandmark
+    """
+    The landmark.
+    """
+
+    position: Point3
+    """
+    Where the landmark lies, in a frame it moves with: the gripper holding it, or the
+    world when nothing does.
+    """
+
+    knowledge: LandmarkKnowledge = LandmarkKnowledge.OBSERVED
+    """
+    How the position is known.
+    """
+
+
+@dataclass(eq=False, kw_only=True)
+class TShirt(Cloth, IsPerceivable):
+    """
+    A T-shirt, whose shape is known by where its landmarks lie.
+
+    Its root body locates the T-shirt and does not follow the cloth; the landmarks do.
+    Each of the methods changing the landmarks runs within a modification of the world.
+    """
+
+    fabric: Fabric = field(default_factory=Cotton, hash=False)
     """
     The kind of cloth the T-shirt is made of.
     """
 
-    grasp_points: ClothGraspPoints | None = field(
-        default=None, hash=False, kw_only=True
+    landmark_positions: list[TShirtLandmarkPosition] = field(
+        default_factory=list, hash=False
     )
     """
-    Where to take the T-shirt to lift it and shake it out, or ``None`` if perception has
-    not found them.
+    Where the landmarks lie whose position is known; a landmark nobody knows the
+    position of is missing.
     """
 
-    fold: ClothFold | None = field(default=None, hash=False, kw_only=True)
-    """
-    The fold in the T-shirt lying on a surface, or ``None`` if perception found it lying
-    flat or has not looked.
-    """
-
-    keypoint_grasp_points: list[TShirtKeypointPosition] = field(
-        default_factory=list, hash=False, kw_only=True
-    )
-    """
-    The keypoints perception last found on the T-shirt, each a point to take it by;
-    empty if perception has not looked or found none.
-    """
+    def landmark_position(self, *, landmark: TShirtLandmark) -> TShirtLandmarkPosition:
+        """
+        :param landmark: The landmark to look up.
+        :return: Where the landmark lies.
+        :raises LandmarkPositionUnknown: If the position of the landmark is not known.
+        """
+        for landmark_position in self.landmark_positions:
+            if landmark_position.landmark is landmark:
+                return landmark_position
+        raise LandmarkPositionUnknown(t_shirt=self, landmark=landmark)
 
     @synchronized_attribute_modification
-    def update_grasp_points(self, grasp_points: ClothGraspPoints | None) -> None:
+    def merge_observation(self, *, observation: list[TShirtLandmarkPosition]) -> None:
         """
-        Record where perception last found the points to take the T-shirt by.
+        Take the landmarks an observation saw where it saw them, and keep the others
+        where they were known to lie, as predicted, since they may have been hidden.
 
-        :param grasp_points: The grasp points, or ``None`` if perception found none.
+        :param observation: Where the observation saw the landmarks it saw.
         """
-        self.grasp_points = grasp_points
+        observed = {landmark_position.landmark for landmark_position in observation}
+        kept = [
+            TShirtLandmarkPosition(
+                landmark=landmark_position.landmark,
+                position=landmark_position.position,
+                knowledge=LandmarkKnowledge.PREDICTED,
+            )
+            for landmark_position in self.landmark_positions
+            if landmark_position.landmark not in observed
+        ]
+        self.landmark_positions = sorted(
+            [*kept, *observation],
+            key=lambda landmark_position: list(TShirtLandmark).index(
+                landmark_position.landmark
+            ),
+        )
 
     @synchronized_attribute_modification
-    def update_fold(self, fold: ClothFold | None) -> None:
+    def hold_landmarks_near(
+        self, *, grasp_point: Point3, radius: float
+    ) -> list[TShirtLandmark]:
         """
-        Record the fold perception last found in the T-shirt.
+        Make the landmarks within ``radius`` of a grasp point move with the frame the
+        grasp point is given in, such as a gripper's, as predicted.
 
-        :param fold: The fold, or ``None`` if the T-shirt lies flat.
+        :param grasp_point: Where the cloth is held, in the frame that holds it.
+        :param radius: How far from the grasp point a landmark may lie to be held, in
+            metres.
+        :return: The landmarks held.
         """
-        self.fold = fold
+        holding_frame = grasp_point.reference_frame
+        held = []
+        for index, landmark_position in enumerate(self.landmark_positions):
+            position = self._world.transform(landmark_position.position, holding_frame)
+            if (position - grasp_point).norm() > radius:
+                continue
+            self.landmark_positions[index] = TShirtLandmarkPosition(
+                landmark=landmark_position.landmark,
+                position=position,
+                knowledge=LandmarkKnowledge.PREDICTED,
+            )
+            held.append(landmark_position.landmark)
+        return held
 
     @synchronized_attribute_modification
-    def update_keypoint_grasp_points(
-        self, *, keypoint_grasp_points: list[TShirtKeypointPosition]
+    def release_landmarks_held_by(
+        self, *, holding_frame: KinematicStructureEntity
     ) -> None:
         """
-        Record the keypoints perception last found on the T-shirt as its grasp points.
+        Leave the landmarks a frame held where the frame let go of them, as predicted.
 
-        :param keypoint_grasp_points: The keypoints found, at most one per keypoint.
+        :param holding_frame: The frame that held them.
         """
-        self.keypoint_grasp_points = keypoint_grasp_points
+        self.landmark_positions = [
+            TShirtLandmarkPosition(
+                landmark=landmark_position.landmark,
+                position=self._world.transform(
+                    landmark_position.position, self._world.root
+                ),
+                knowledge=LandmarkKnowledge.PREDICTED,
+            )
+            if landmark_position.position.reference_frame is holding_frame
+            else landmark_position
+            for landmark_position in self.landmark_positions
+        ]
+
+    @synchronized_attribute_modification
+    def forget_landmarks(self, *, landmarks: list[TShirtLandmark]) -> None:
+        """
+        Forget where landmarks lie, once nothing predicts where they went, such as when
+        the cloth hangs from a gripper.
+
+        :param landmarks: The landmarks to forget.
+        """
+        self.landmark_positions = [
+            landmark_position
+            for landmark_position in self.landmark_positions
+            if landmark_position.landmark not in landmarks
+        ]
 
     @synchronized_attribute_modification
     def add_cloth_sheet(
-        self, surface: Mesh, mass: float, color: Color | None = None
+        self, *, surface: Mesh, mass: float, color: Color | None = None
     ) -> None:
         """
         Make a physical simulation deform this T-shirt, as a sheet of its fabric named
@@ -2079,65 +2349,17 @@ class LaundryBasket(Container, HasCaseAsRootBody, IsPerceivable):
     def _hole_direction_axis(cls) -> Vector3:
         return Vector3.Z()
 
-    laundry_grasp_pose: Pose | None = field(default=None, hash=False, kw_only=True)
-    """
-    Where to take hold of the laundry in the basket at its highest point, approached
-    along the pose's x-axis and closed along its y-axis, or ``None`` if perception has
-    not looked into the basket.
-    """
-
-    @synchronized_attribute_modification
-    def update_laundry_grasp_pose(self, laundry_grasp_pose: Pose | None) -> None:
+    @property
+    def laundry(self) -> Cloth | None:
         """
-        Record where perception last found to take hold of the laundry in the basket.
-
-        :param laundry_grasp_pose: The grasp, or ``None`` if perception found no laundry.
+        The cloth standing for the laundry in the basket, whose root hangs off the
+        basket's root, or ``None`` if the basket holds none.
         """
-        self.laundry_grasp_pose = laundry_grasp_pose
-
-    def grasp_on_laundry(
-        self, *, pinch_depth: float, turned_about_approach: bool = False
-    ) -> GraspCandidate:
-        """
-        :param pinch_depth: How far past the top of the laundry the fingers close, along
-            the approach, in metres.
-        :param turned_about_approach: Whether the grasp is turned half a turn about its
-            approach, closing along the same line from the other side, which a gripper
-            with two equal fingers takes alike.
-        :return: The grasp at :attr:`laundry_grasp_pose`, moved ``pinch_depth`` along its
-            approach, on the cloth whose surface lies nearest to it, a cloth without
-            collision geometry counting by its origin.
-        :raises LaundryGraspNotPerceived: If perception has not found where to take hold
-            of the laundry.
-        :raises NoClothInWorld: If the world holds no cloth to take hold of.
-        """
-        if self.laundry_grasp_pose is None:
-            raise LaundryGraspNotPerceived(basket_name=self.name)
-        world = self._world
-        cloths = world.get_semantic_annotations_by_type(Cloth)
-        if not cloths:
-            raise NoClothInWorld()
-        world_T_grasp = world.transform(self.laundry_grasp_pose, world.root)
-
-        def distance_to_cloth(cloth: Cloth) -> float:
-            """
-            :param cloth: The cloth to measure to.
-            :return: How far the grasp lies from the surface of the cloth, or from its
-                origin if it has no collision geometry, in metres.
-            """
-            cloth_P_grasp = world.transform(world_T_grasp.position, cloth.root)
-            surface = cloth.root.combined_mesh
-            if surface is None:
-                return float(cloth_P_grasp.norm())
-            x, y, z, _ = cloth_P_grasp.to_list()
-            _, distances, _ = trimesh.proximity.closest_point(surface, [[x, y, z]])
-            return float(distances[0])
-
-        cloth = min(cloths, key=distance_to_cloth)
-        world_T_pinch = (
-            world_T_grasp.homogeneous_matrix
-            @ HomogeneousTransformationMatrix.from_xyz_rpy(
-                x=pinch_depth, roll=math.pi if turned_about_approach else 0.0
-            )
+        return next(
+            (
+                cloth
+                for cloth in self._world.get_semantic_annotations_by_type(Cloth)
+                if cloth.root.parent_kinematic_structure_entity is self.root
+            ),
+            None,
         )
-        return GraspCandidate(cloth, world.transform(world_T_pinch.pose, cloth.root))

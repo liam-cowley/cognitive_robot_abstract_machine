@@ -18,10 +18,9 @@ from robokudo.annotators.core import BaseAnnotator
 from robokudo.cas import CAS, CASViews
 from robokudo.types.annotation import Classification
 from robokudo.types.camera import RegisteredDepthImage
-from robokudo.types.cloth import ClothFoldAnnotation, ClothHypothesis
+from robokudo.types.cloth import ClothFold, ClothFoldAnnotation, ClothHypothesis
 from robokudo.types.cv import Point2D, Rect
 from robokudo.types.scene import ObjectHypothesis
-from semantic_digital_twin.world_description.cloth import ClothFold
 
 # %% detections
 

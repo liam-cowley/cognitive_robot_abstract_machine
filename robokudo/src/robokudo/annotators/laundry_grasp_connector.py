@@ -1,6 +1,6 @@
 """
-Records the grasps on the laundry in detected baskets on their laundry baskets in the
-semantic digital twin.
+Records the grasps on the laundry in detected baskets on the laundry in their laundry
+baskets in the semantic digital twin.
 """
 
 from __future__ import annotations
@@ -14,7 +14,11 @@ from robokudo.cas import CAS
 from robokudo.types.laundry import LaundryGraspAnnotation
 from robokudo.types.scene import ObjectHypothesis
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Cloth,
     LaundryBasket,
+)
+from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
 )
 
 # %% annotator
@@ -22,8 +26,9 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
 
 class LaundryGraspConnector(BaseAnnotator):
     """
-    Records the latest grasp on the laundry of each believed basket on the
-    :class:`LaundryBasket` annotating the basket's body.
+    Records the latest grasp on the laundry of each believed basket as the pinch on the
+    :attr:`LaundryBasket.laundry` of the basket's body, adding a cloth without collision
+    geometry for the laundry if the basket holds none.
     """
 
     def __init__(
@@ -35,7 +40,8 @@ class LaundryGraspConnector(BaseAnnotator):
 
     def update(self) -> Status:
         """
-        Record the grasp found on each basket's laundry on its laundry basket.
+        Record the grasp found on each basket's laundry on the laundry in its laundry
+        basket.
 
         :raises LaundryBasketNotAnnotated: If a basket with a grasp has a body that is
             not annotated as a laundry basket.
@@ -49,6 +55,14 @@ class LaundryGraspConnector(BaseAnnotator):
             laundry_basket = world.find_semantic_annotation(body, LaundryBasket)
             if laundry_basket is None:
                 raise LaundryBasketNotAnnotated(body=body)
+            laundry = laundry_basket.laundry
+            if laundry is None:
+                laundry_body = BodySpecification(
+                    name=f"{laundry_basket.name.name}_laundry"
+                ).spawn(perception_world, parent=laundry_basket.root)
+                with perception_world.modify_world():
+                    laundry = Cloth(root=laundry_body)
+                    perception_world.add_semantic_annotation(laundry)
             with perception_world.modify_world():
-                laundry_basket.update_laundry_grasp_pose(grasps[-1].grasp_pose)
+                laundry.update_pinch_pose(pinch_pose=grasps[-1].grasp_pose)
         return Status.SUCCESS
