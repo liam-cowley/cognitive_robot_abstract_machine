@@ -1229,6 +1229,40 @@ def test_query_requests_one_frame_before_sending(
     assert len(robokudo_query_server.received_designators) == 1
 
 
+@dataclass(kw_only=True)
+class CameraHeldByAnotherThread:
+    """
+    A camera whose frames are captured under a lock, as a running simulation's are.
+    """
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    """
+    Held while a frame is captured.
+    """
+
+    def capture_frame(self) -> None:
+        """
+        Capture a frame under :attr:`lock`.
+        """
+        with self.lock:
+            return None
+
+
+def test_a_plan_tried_in_a_copy_of_the_world_captures_through_the_same_camera(
+    cylinder_bot_world,
+) -> None:
+    """
+    The camera belongs to the simulation, not to the world, so a capture rebound to a
+    copy of the world still captures through it.
+    """
+    camera = CameraHeldByAnotherThread()
+    capture = CameraFrameCapture(capture_frame=camera.capture_frame)
+
+    rebound = deepcopy(cylinder_bot_world).rebind_world_entities(capture)
+
+    assert rebound.capture_frame.__self__ is camera
+
+
 def test_robokudo_query_task_fails_when_the_pipeline_reports_nothing(
     pr2_apartment_context, rclpy_node, query_server_reporting, query_for_a_waving_human
 ):
@@ -1752,6 +1786,31 @@ def test_the_pinch_the_engine_records_on_the_laundry_is_observed(
     )
 
 
+def test_a_camera_frame_is_published_on_every_tick_after_the_query_is_sent(
+    laundry, rclpy_node, doing_laundry_engine
+) -> None:
+    """
+    The engine reads frames for as long as its query runs, so a camera that publishes
+    only when asked is asked on every tick after the one sending the query.
+    """
+    doing_laundry_engine(world_T_grasp=None)
+    node = LaundryGraspPerception(laundry=laundry)
+    chart = build_perception_task(node, laundry._world, rclpy_node)
+    published_frames = []
+    chart.context.add_extension(
+        extension=CameraFrameCapture(capture_frame=lambda: published_frames.append(1))
+    )
+
+    node.on_start()
+    node.on_tick()
+    assert published_frames == []
+    later_ticks = 3
+    for _ in range(later_ticks):
+        node.on_tick()
+
+    assert len(published_frames) == later_ticks
+
+
 def test_a_pinch_recorded_before_the_query_is_not_taken_for_its_answer(
     laundry, recorded_grasp, rclpy_node, doing_laundry_engine
 ) -> None:
@@ -1912,7 +1971,7 @@ def test_the_found_basket_stays_where_the_engine_recorded_it(
     """
     expected_pose = recorded_basket.root.global_pose.to_np()
     query_server_reporting(
-        [ReportedObject(class_label="laundry basket", position=(2.3, -0.8, 0.13))]
+        [ReportedObject(class_label="laundry basket", position=(2.05, -0.95, 0.13))]
     )
     node = started_basket_search(recorded_basket._world, rclpy_node)
 
@@ -1951,6 +2010,42 @@ def test_a_basket_recorded_after_the_engine_answered_is_found(
     assert node.found_basket is basket
 
 
+def test_a_basket_recorded_elsewhere_is_not_taken_for_the_one_still_being_recorded(
+    cylinder_bot_world, rclpy_node, query_server_reporting
+) -> None:
+    """
+    The engine records each basket it saw in a world update of its own, so a basket
+    recorded far from where the closest basket was seen leaves the node waiting for the
+    closest one.
+    """
+    query_server_reporting(
+        [ReportedObject(class_label="laundry basket", position=(2.0, -1.0, 0.13))]
+    )
+    record_basket(
+        world=cylinder_bot_world,
+        name="farther_laundry_basket",
+        world_root_T_basket=HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=4.0, y=-1.0, z=0.125
+        ),
+    )
+    node = started_basket_search(cylinder_bot_world, rclpy_node)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        assert node.on_tick() is None
+        time.sleep(0.01)
+
+    basket = record_basket(
+        world=cylinder_bot_world,
+        name="laundry_basket",
+        world_root_T_basket=HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=2.0, y=-1.0, z=0.125
+        ),
+    )
+
+    assert tick_until_observed(node) == ObservationStateValue.TRUE
+    assert node.found_basket is basket
+
+
 def test_the_engine_is_asked_for_the_laundry_baskets_in_view(
     recorded_basket, rclpy_node, query_server_reporting
 ) -> None:
@@ -1958,7 +2053,7 @@ def test_the_engine_is_asked_for_the_laundry_baskets_in_view(
     The baskets are what the engine answers the find-basket query with.
     """
     engine = query_server_reporting(
-        [ReportedObject(class_label="laundry basket", position=(2.3, -0.8, 0.13))]
+        [ReportedObject(class_label="laundry basket", position=(2.05, -0.95, 0.13))]
     )
     node = started_basket_search(recorded_basket._world, rclpy_node)
 

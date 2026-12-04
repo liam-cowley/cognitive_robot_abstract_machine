@@ -384,6 +384,19 @@ class WorldEntityWithSimulatorProperties(WorldEntityWithID, HasSimulatorProperti
     A WorldEntity that has properties relevant for simulation.
     """
 
+    def copy_for_world(self, world: World) -> Self:
+        """
+        :meth:`WorldEntityWithID.copy_for_world`, where the copy holds the copies its
+        simulator properties make for it, see
+        :meth:`~semantic_digital_twin.mixin.SimulatorAdditionalProperty.copy_for_entity`.
+        """
+        copied = super().copy_for_world(world)
+        copied.simulator_additional_properties = [
+            simulator_property.copy_for_entity(entity=copied)
+            for simulator_property in self.simulator_additional_properties
+        ]
+        return copied
+
 
 @dataclass(eq=False)
 class KinematicStructureEntity(

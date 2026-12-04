@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field, fields
-from typing_extensions import Any, TypeVar
+from typing_extensions import Any, Self, TypeVar
 
 from krrood.patterns.field_metadata import FieldMetadata
 
@@ -48,6 +49,13 @@ class SimulatorAdditionalProperty:
         """
         renamed = SimulatorAttributeName.of_field(clazz=cls, field_name=field_name)
         return field_name if renamed is None else renamed.attribute_name
+
+    def copy_for_entity(self, *, entity: HasSimulatorProperties) -> Self:
+        """
+        :param entity: The copy of the entity holding this property.
+        :return: A copy of this property for `entity` to hold.
+        """
+        return deepcopy(self)
 
 
 @dataclass

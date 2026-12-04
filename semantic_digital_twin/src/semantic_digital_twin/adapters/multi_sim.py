@@ -11,6 +11,7 @@ import hashlib
 import os
 import tempfile
 from pathlib import Path
+from copy import copy, deepcopy
 from typing_extensions import (
     Generic,
     Any,
@@ -43,7 +44,11 @@ from physics_simulators.base_simulator import (
     SimulatorConstraints,
 )
 from krrood.adapters.json_field import JSONField
-from krrood.adapters.json_serializer import ExternalClassJSONSerializer
+from krrood.adapters.json_serializer import (
+    DataclassJSONSerializer,
+    ExternalClassJSONSerializer,
+    SubclassJSONSerializer,
+)
 from krrood.exceptions import UnboundGenericParameter
 from krrood.patterns.classproperty import classproperty
 from krrood.patterns.subclass_safe_generic import SubClassSafeGeneric
@@ -103,6 +108,7 @@ from semantic_digital_twin.world_description.contact import (
     ContactStiffness,
 )
 from semantic_digital_twin.world_description.world_entity import (
+    WorldEntityReferenceWriter,
     Region,
     Body,
     GravityCompensation,
@@ -359,37 +365,66 @@ class MujocoClothVertexContact:
     """
 
 
+@dataclass(eq=False, kw_only=True)
+class BodyMountedSimulatorProperty(SimulatorAdditionalProperty, SubclassJSONSerializer):
+    """
+    A simulator property mounted on a body, such as a camera or a light. A copy of the
+    world, such as the one another process takes in, carries it on the copy of its body.
+    """
+
+    name: str = ""
+    """
+    The name the simulator knows the property by.
+    """
+
+    body: Body | None = None
+    """
+    The body the property is mounted on, which holds it.
+    """
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        """
+        A deep copy is mounted on the copy of :attr:`body` the same deep copy makes, and
+        on :attr:`body` itself if it makes none.
+        """
+        copied = copy(self)
+        memo[id(self)] = copied
+        for attribute_name, value in vars(self).items():
+            if value is not self.body:
+                vars(copied)[attribute_name] = deepcopy(value, memo)
+        copied.body = memo.get(id(self.body), self.body)
+        return copied
+
+    def copy_for_entity(self, *, entity: Body) -> Self:
+        """
+        :meth:`SimulatorAdditionalProperty.copy_for_entity`, where the copy is mounted on
+        `entity`, the copy of :attr:`body`.
+        """
+        copied = deepcopy(self)
+        copied.body = entity
+        return copied
+
+    def to_json(self, **kwargs) -> dict[str, Any]:
+        return DataclassJSONSerializer.to_json(
+            instance=self, **kwargs, body_reference=WorldEntityReferenceWriter()
+        )
+
+    @classmethod
+    def _from_json(cls, *, data: dict[str, Any], **kwargs) -> Self:
+        return DataclassJSONSerializer.from_json(data=data, clazz=cls, **kwargs)
+
+
 @dataclass(eq=False)
-class MultiSimCamera(SimulatorAdditionalProperty):
+class MultiSimCamera(BodyMountedSimulatorProperty):
     """
     Additional property representing a camera in MultiSim.
     """
 
-    name: str = ""
-    """
-    The name of the camera.
-    """
-
-    body: Body | None = None
-    """
-    The body the camera is attached to.
-    """
-
 
 @dataclass(eq=False)
-class MultiSimLight(SimulatorAdditionalProperty):
+class MultiSimLight(BodyMountedSimulatorProperty):
     """
     Additional property representing a light in MultiSim.
-    """
-
-    name: str = ""
-    """
-    The name of the light.
-    """
-
-    body: Body | None = None
-    """
-    The body the light is attached to.
     """
 
 
@@ -4291,6 +4326,12 @@ class MultiSimSynchronizer(ModelChangeCallback, ABC):
     Sibling state-change callback registered in ``world.state.state_change_callbacks``.
     """
 
+    _left_out_entity_ids: set[UUID] = field(init=False, default_factory=set, repr=False)
+    """
+    The ids of the entities added while the simulation runs that are left out of it,
+    see :meth:`is_left_out_of_simulation`.
+    """
+
     def __post_init__(self):
         super().__post_init__()
         self._state_callback = _MultiSimStateCallback(
@@ -4298,10 +4339,30 @@ class MultiSimSynchronizer(ModelChangeCallback, ABC):
             synchronizer=self,
         )
 
+    def is_left_out_of_simulation(self, *, entity: KinematicStructureEntity) -> bool:
+        """
+        :param entity: An entity added while the simulation runs.
+        :return: Whether the entity is left out of the simulation: it hangs off an entity
+            that is, or it moves freely without colliding with anything, such as an
+            object perception believes in, which would only fall through the floor.
+        """
+        connection = entity.parent_connection
+        if connection.parent.id in self._left_out_entity_ids:
+            return True
+        collides = isinstance(entity, Body) and len(entity.collision.shapes) > 0
+        return not collides and isinstance(connection, Connection6DoF)
+
     def on_model_change(self, **kwargs):
+        """
+        Spawn the entities and connections the latest model modification added, except
+        those :meth:`is_left_out_of_simulation` leaves out.
+        """
         for modification in self._world._model_manager.model_modification_blocks[-1]:
             if isinstance(modification, AddKinematicStructureEntityModification):
                 entity = modification.kinematic_structure_entity
+                if self.is_left_out_of_simulation(entity=entity):
+                    self._left_out_entity_ids.add(entity.id)
+                    continue
                 self.entity_spawner.spawn(
                     simulator=self.simulator,
                     entity=entity,
@@ -4309,6 +4370,8 @@ class MultiSimSynchronizer(ModelChangeCallback, ABC):
                 )
             elif isinstance(modification, AddConnectionModification):
                 connection = modification.connection
+                if connection.child.id in self._left_out_entity_ids:
+                    continue
                 self.entity_spawner.spawn(
                     simulator=self.simulator,
                     entity=connection,

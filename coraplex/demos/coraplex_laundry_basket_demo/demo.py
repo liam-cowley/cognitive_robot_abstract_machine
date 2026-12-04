@@ -1,12 +1,15 @@
 """
-The HSR drives to a laundry basket on the kitchen environment's living room floor and
-lifts the top T-shirt out of it.
+The HSR drives to a laundry basket next to the coffee table in the kitchen environment's
+living room and lifts the top T-shirt out of it.
 
-In MuJoCo the T-shirts are rigid stand-ins, see :class:`CrumpledTShirt`, and the grasp
-is assumed on their highest point while the simulation has no perception. Run it from
-this folder::
+In MuJoCo the T-shirts are rigid stand-ins, see :class:`CrumpledTShirt`, and RoboKudo's
+doing-laundry engine finds the basket and the grasp through the HSR's simulated head
+camera, in the world the demonstration serves it. Run it from this folder::
 
     python demo.py
+
+A simulated run without perception assumes the grasp on the highest point of the top
+T-shirt instead, see :class:`AssumedLaundryGrasp`.
 
 On the real HSR, RoboKudo's doing-laundry engine finds the basket and the grasp and
 records them in the world it shares with the HSR's Giskard, and the wrist's force/torque
@@ -33,6 +36,7 @@ from exceptions import LaundryBasketNotFound
 from coraplex.demonstrations import RobotDemonstration
 from coraplex.plans.context_extensions import RobotAccess
 from coraplex.perception import LaundryBasketPerception, LaundryGraspPerception
+from coraplex.plans.received_world_updates import ReceivedWorldUpdates
 from coraplex.plans.executors import (
     PhysicallySimulatedPlanExecutor,
     PlanExecutor,
@@ -65,7 +69,14 @@ from krrood_spatial_math.spatial_types import (
     Pose,
     Pose2D,
 )
+from robokudo.analysis_engine_process import (
+    AnalysisEngineModule,
+    AnalysisEngineProcess,
+)
+from robokudo.io.simulated_camera import RoboKudoSimulatedPerception
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
+from semantic_digital_twin.adapters.ros.world_fetcher import FetchWorldServer
+from semantic_digital_twin.adapters.ros.world_synchronizer import WorldSynchronizer
 from semantic_digital_twin.datastructures.definitions import GripperState, TorsoState
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.pipeline.mesh_decomposition.vhacd import (
@@ -406,6 +417,11 @@ class SceneBody(StrEnum):
     A cloth without collision geometry lying on the basket's bottom, standing for the
     laundry whose shape perception does not know, which a real run takes hold of.
     """
+    SEEN_LAUNDRY_BASKET = "seen_laundry_basket"
+    """
+    A basket without collision geometry where RoboKudo's doing-laundry engine answered
+    that it saw the basket, which a simulated run with perception acts on.
+    """
 
 
 @dataclass(kw_only=True)
@@ -531,12 +547,12 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     basket_pose: HomogeneousTransformationMatrix = field(
         default_factory=lambda: HomogeneousTransformationMatrix.from_xyz_rpy(
-            x=2.3, y=2.4
+            x=4.22, y=3.38, yaw=math.pi
         )
     )
     """
     Where the middle of the basket's underside stands in the kitchen in a simulated run:
-    in the middle of the living room, clear of its walls and the sofa, its open side up.
+    next to the north end of the living room's coffee table, its open side up.
     """
 
     basket_distance_ahead_of_robot: float = 1.2
@@ -551,12 +567,12 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     robot_start_pose: HomogeneousTransformationMatrix = field(
         default_factory=lambda: HomogeneousTransformationMatrix.from_xyz_rpy(
-            x=3.5, y=2.4, yaw=math.pi
+            x=3.0, y=3.38
         )
     )
     """
-    Where the robot starts in the kitchen, facing the basket from the side of the
-    coffee table.
+    Where the robot starts in the kitchen: :attr:`basket_distance_ahead_of_robot` in
+    front of the basket, facing it, with the coffee table ahead on its right.
     """
 
     basket_search_attempts: int = 5
@@ -565,10 +581,36 @@ class LaundryBasketDemonstration(RobotDemonstration):
     answer comes from a single camera frame, which can miss the basket.
     """
 
+    simulated_perception: RoboKudoSimulatedPerception | None = None
+    """
+    :attr:`RobotDemonstration.simulated_perception`: RoboKudo's doing-laundry engine
+    seeing through the HSR's simulated head camera, or None for a simulated run that
+    assumes where to take hold of the laundry, see :class:`AssumedLaundryGrasp`.
+    """
+
+    world_server: FetchWorldServer | None = field(init=False, default=None)
+    """
+    Serves the world of a simulated run to RoboKudo, as the HSR's Giskard serves it on
+    the real HSR, None while it is not served.
+    """
+
+    world_synchronizer: WorldSynchronizer | None = field(init=False, default=None)
+    """
+    Keeps the served world in step with RoboKudo's copy of it, None while it is not
+    served. What RoboKudo sends waits for the plan's executor to take it in, see
+    :class:`~coraplex.plans.received_world_updates.ReceivedWorldUpdates`.
+    """
+
     basket_search: LaundryBasketPerception | None = field(init=False, default=None)
     """
-    The node of a real run that asks RoboKudo's doing-laundry engine for the basket,
-    holding the basket the engine found, None before the run searched for it.
+    The node of a run with perception that asks RoboKudo's doing-laundry engine for the
+    basket, holding the engine's answer, None before the run searched for it.
+    """
+
+    perceived_basket: LaundryBasket | None = field(init=False, default=None)
+    """
+    The basket a run with perception acts on, see :meth:`perform_plan`, None before the
+    run searched for it.
     """
 
     lifted_weight_limit: float = 2.5
@@ -667,9 +709,17 @@ class LaundryBasketDemonstration(RobotDemonstration):
     @property
     def is_simulated(self) -> bool:
         """
-        Whether the plan is performed in a simulation, which has no perception.
+        Whether the plan is performed in a simulation.
         """
         return issubclass(self.executor_type, SimulatedPlanExecutor)
+
+    @property
+    def perceives_with_robokudo(self) -> bool:
+        """
+        Whether RoboKudo's doing-laundry engine finds the basket and the grasp: in every
+        real run, and in a simulated run given :attr:`simulated_perception`.
+        """
+        return not self.is_simulated or self.simulated_perception is not None
 
     @property
     def basket_root_pose(self) -> HomogeneousTransformationMatrix:
@@ -683,11 +733,19 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     def populate_scene(self, world: World) -> None:
         """
-        Stand the laundry basket against the living room's south wall in a simulated
-        run, with the laundry of unknown shape in it, see :attr:`SceneBody.LAUNDRY`; a
-        real run's basket is the one RoboKudo's doing-laundry engine records.
+        Stand the laundry basket next to the coffee table in a simulated run, see
+        :attr:`basket_pose`. Without perception it is annotated as a basket and holds the
+        laundry of unknown shape, see :attr:`SceneBody.LAUNDRY`; with perception the
+        basket in the world is the one RoboKudo's doing-laundry engine records.
         """
         if not self.is_simulated:
+            return
+        if self.perceives_with_robokudo:
+            LaundryBasket.get_default_root_kinematic_structure_entity_specification(
+                name=SceneBody.LAUNDRY_BASKET.value,
+                scale=self.basket_scale,
+                connection_specification=Connection6DoFSpecification(),
+            ).spawn(world, parent_T_self=self.basket_root_pose)
             return
         with world.modify_world():
             basket = LaundryBasket.create_with_new_body_in_world(
@@ -712,7 +770,8 @@ class LaundryBasketDemonstration(RobotDemonstration):
     def build_simulated_world(self) -> World:
         """
         :meth:`RobotDemonstration.build_simulated_world`, with :attr:`t_shirts` lying in
-        the basket, since a real run perceives the laundry instead.
+        the basket, annotated as T-shirts only for a run without perception. A run with
+        perception gains the frame RoboKudo's camera is localized in, at the world's root.
         """
         world = super().build_simulated_world()
         for t_shirt in self.t_shirts:
@@ -720,18 +779,30 @@ class LaundryBasketDemonstration(RobotDemonstration):
             world_T_t_shirt = self.basket_pose @ t_shirt.basket_T_t_shirt
             world_T_t_shirt.reference_frame = world.root
             body.parent_connection.origin = world_T_t_shirt
+            if self.perceives_with_robokudo:
+                continue
             with world.modify_world():
                 world.add_semantic_annotation(
                     TShirt(root=body, pinch_depth=self.pinch_depth)
                 )
+        if self.perceives_with_robokudo:
+            BodySpecification(name=self.simulated_perception.camera_frames.tf_to).spawn(
+                world
+            )
         return world
 
     def acquire_world(self) -> World:
         """
         :meth:`RobotDemonstration.acquire_world`, with the robot's base allowed to touch
-        the floors it rolls on, which its collision avoidance would keep it away from.
+        the floors it rolls on, which its collision avoidance would keep it away from. A
+        simulated run with perception serves the world to RoboKudo.
         """
         world = super().acquire_world()
+        if self.is_simulated and self.perceives_with_robokudo:
+            self.world_synchronizer = WorldSynchronizer(
+                node=self.ros_node, _world=world, defer_incoming_updates=True
+            )
+            self.world_server = FetchWorldServer(node=self.ros_node, world=world)
         [robot] = world.get_semantic_annotations_by_type(self.used_robot)
         with world.modify_world():
             world.collision_manager.add_ignore_collision_rule(
@@ -745,6 +816,18 @@ class LaundryBasketDemonstration(RobotDemonstration):
             )
         return world
 
+    def create_executor(self, world: World) -> PlanExecutor:
+        """
+        :meth:`RobotDemonstration.create_executor`, taking in what RoboKudo records in
+        the served world before every tick.
+        """
+        executor = super().create_executor(world)
+        if self.world_synchronizer is not None:
+            executor.extensions.append(
+                ReceivedWorldUpdates(world_synchronizer=self.world_synchronizer)
+            )
+        return executor
+
     def build_context_extensions(self, world: World) -> list[ContextExtension]:
         return [
             RobotAccess(
@@ -754,20 +837,49 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     def perform_plan(self, world: World) -> None:
         """
-        :meth:`RobotDemonstration.perform_plan`, after a real run found the basket with
-        RoboKudo's doing-laundry engine, see :meth:`build_basket_search_statechart`, and
-        made sure it holds laundry to pinch.
+        :meth:`RobotDemonstration.perform_plan`, after a run with perception found the
+        basket with RoboKudo's doing-laundry engine, see
+        :meth:`build_basket_search_statechart`, and made sure it holds laundry to pinch.
+        A simulated run acts on a basket placed where the engine answered it saw one,
+        see :meth:`add_seen_basket`, ignoring the baskets the engine records; a real run
+        acts on the basket the engine recorded there.
 
         :raises LaundryBasketNotFound: If the engine found no basket in any attempt.
         """
-        if not self.is_simulated:
+        if self.perceives_with_robokudo:
             self.execute_statechart(world, self.build_basket_search_statechart)
-            basket = self.basket_search.found_basket
-            if basket is None:
+            if self.basket_search.seen_basket_pose is None:
                 raise LaundryBasketNotFound(attempts=self.basket_search_attempts)
-            if basket.laundry is None:
-                self.add_unseen_laundry(basket=basket)
+            if self.is_simulated:
+                self.perceived_basket = self.add_seen_basket(
+                    world=world, world_T_basket=self.basket_search.seen_basket_pose
+                )
+            else:
+                self.perceived_basket = self.basket_search.found_basket
+            if self.perceived_basket is None:
+                raise LaundryBasketNotFound(attempts=self.basket_search_attempts)
+            if self.perceived_basket.laundry is None:
+                self.add_unseen_laundry(basket=self.perceived_basket)
         super().perform_plan(world)
+
+    def add_seen_basket(self, *, world: World, world_T_basket: Pose) -> LaundryBasket:
+        """
+        Put a basket without collision geometry, which the simulation leaves out, where
+        RoboKudo's doing-laundry engine answered that it saw the basket.
+
+        :param world: The world the plan acts in.
+        :param world_T_basket: The pose the engine answered with, relative to the root
+            of `world`.
+        :return: The basket placed there.
+        """
+        body = BodySpecification(
+            name=SceneBody.SEEN_LAUNDRY_BASKET.value,
+            connection_specification=Connection6DoFSpecification(),
+        ).spawn(world, parent_T_self=world_T_basket.homogeneous_matrix)
+        basket = LaundryBasket(root=body)
+        with world.modify_world():
+            world.add_semantic_annotation(basket)
+        return basket
 
     def add_unseen_laundry(self, *, basket: LaundryBasket) -> None:
         """
@@ -816,32 +928,16 @@ class LaundryBasketDemonstration(RobotDemonstration):
     def build_statechart(self, context: StatechartContext) -> Statechart:
         """
         Park the arm and lower the torso, drive in front of the basket, look into it and
-        lift a T-shirt out of it. A simulated run acts on the basket of the scene and
-        assumes the pinch on the top T-shirt; a real run acts on the basket RoboKudo's
-        doing-laundry engine found and lifts a single T-shirt, see
-        :meth:`build_single_t_shirt_lift`.
+        lift a T-shirt out of it, see :meth:`build_t_shirt_lift`. A run without
+        perception acts on the basket of the scene; a run with perception on the basket
+        RoboKudo's doing-laundry engine found.
         """
         hsrb = context.require_extension(extension_type=RobotAccess).robot
         [arm] = hsrb.all_arms
-        if self.is_simulated:
-            [basket] = context.world.get_semantic_annotations_by_type(LaundryBasket)
-            [top_t_shirt] = [
-                t_shirt
-                for t_shirt in context.world.get_semantic_annotations_by_type(TShirt)
-                if t_shirt.root.name.name == SceneBody.TOP_T_SHIRT
-            ]
-            lifting_a_t_shirt = [
-                AssumedLaundryGrasp(t_shirt=top_t_shirt),
-                self.build_pick_up(laundry=top_t_shirt, arm=arm),
-            ]
+        if self.perceives_with_robokudo:
+            basket = self.perceived_basket
         else:
-            basket = self.basket_search.found_basket
-            lifting_a_t_shirt = [
-                RetareForceTorqueSensor(
-                    retare_service=HSRB.wrist_wrench_compensation.retare_service
-                ),
-                self.build_single_t_shirt_lift(basket=basket, arm=arm),
-            ]
+            [basket] = context.world.get_semantic_annotations_by_type(LaundryBasket)
         statechart = Statechart(context=context)
         statechart.add_node(
             node=Sequence(
@@ -852,11 +948,47 @@ class LaundryBasketDemonstration(RobotDemonstration):
                         planar_goal_pose=self.standing_pose(basket=basket, robot=hsrb)
                     ),
                     LookAtAction(look_target=Pose(reference_frame=basket.root)),
-                    *lifting_a_t_shirt,
+                    *self.build_t_shirt_lift(
+                        world=context.world, basket=basket, arm=arm
+                    ),
                 ]
             )
         )
         return statechart
+
+    def build_t_shirt_lift(
+        self, *, world: World, basket: LaundryBasket, arm: Arm
+    ) -> list[StatechartNode]:
+        """
+        :param world: The world the plan is performed in.
+        :param basket: The basket to lift a T-shirt out of.
+        :param arm: The arm lifting it.
+        :return: The steps lifting a T-shirt: a run without perception assumes the pinch
+            on the top T-shirt, a simulated run with perception lifts the laundry by the
+            pinch RoboKudo finds, and a real run lifts a single T-shirt, weighed on the
+            wrist, see :meth:`build_single_t_shirt_lift`.
+        """
+        if not self.perceives_with_robokudo:
+            [top_t_shirt] = [
+                t_shirt
+                for t_shirt in world.get_semantic_annotations_by_type(TShirt)
+                if t_shirt.root.name.name == SceneBody.TOP_T_SHIRT
+            ]
+            return [
+                AssumedLaundryGrasp(t_shirt=top_t_shirt),
+                self.build_pick_up(laundry=top_t_shirt, arm=arm),
+            ]
+        if self.is_simulated:
+            return [
+                LaundryGraspPerception(laundry=basket.laundry),
+                self.build_pick_up(laundry=basket.laundry, arm=arm),
+            ]
+        return [
+            RetareForceTorqueSensor(
+                retare_service=HSRB.wrist_wrench_compensation.retare_service
+            ),
+            self.build_single_t_shirt_lift(basket=basket, arm=arm),
+        ]
 
     def standing_pose(self, *, basket: LaundryBasket, robot: AbstractRobot) -> Pose2D:
         """
@@ -947,13 +1079,27 @@ class LaundryBasketDemonstration(RobotDemonstration):
         :return: A node asking RoboKudo for the basket until it was found, at most
             :attr:`basket_search_attempts` times, kept as :attr:`basket_search`.
         """
-        self.basket_search = LaundryBasketPerception()
+        self.basket_search = LaundryBasketPerception(
+            waits_for_recorded_basket=not self.is_simulated
+        )
         return RepeatUntil(
             task=self.basket_search,
             stop_retry_monitor=CountNodeResets(
                 node=self.basket_search, target=self.basket_search_attempts - 1
             ),
         )
+
+    def tear_down(self) -> None:
+        """
+        :meth:`RobotDemonstration.tear_down`, after the world stopped being served.
+        """
+        if self.world_server is not None:
+            self.world_server.close()
+            self.world_server = None
+        if self.world_synchronizer is not None:
+            self.world_synchronizer.close()
+            self.world_synchronizer = None
+        super().tear_down()
 
     def build_simulation(self, world: World) -> MujocoSim:
         return MujocoSim(
@@ -972,13 +1118,25 @@ def main(
     """
     Run the demonstration.
 
-    :param headless: Whether the physics of a simulated run steps without a viewer.
+    :param headless: Whether the physics of a simulated run steps without a viewer, and
+        RoboKudo without its windows.
     :param executor_type: The executor running the plan, which decides whether it drives
-        the real HSR or simulates it.
+        the real HSR or simulates it. A physically simulated run perceives with
+        RoboKudo's doing-laundry engine through the HSR's simulated head camera.
     :return: The world the T-shirt was lifted in.
     """
+    simulated_perception = None
+    if issubclass(executor_type, PhysicallySimulatedPlanExecutor):
+        simulated_perception = RoboKudoSimulatedPerception(
+            analysis_engine=AnalysisEngineProcess(
+                analysis_engine=AnalysisEngineModule.DOING_LAUNDRY,
+                shows_views=not headless,
+            )
+        )
     return LaundryBasketDemonstration(
-        headless=headless, executor_type=executor_type
+        headless=headless,
+        executor_type=executor_type,
+        simulated_perception=simulated_perception,
     ).run()
 
 
