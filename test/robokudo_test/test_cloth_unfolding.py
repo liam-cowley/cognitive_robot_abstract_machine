@@ -85,9 +85,9 @@ def cloth(scene: ClothOnTableScene, cas: CAS) -> ClothHypothesis:
     return hypothesis
 
 
-def update_in_pipeline(annotator: BaseAnnotator, cas: CAS) -> Status:
+def place_in_pipeline(annotator: BaseAnnotator, cas: CAS) -> None:
     """
-    :return: The status of updating the annotator in a pipeline holding the CAS.
+    Put the annotator in a pipeline holding the CAS, with somewhere to draw its output.
     """
     pipeline = Pipeline()
     pipeline.add_child(annotator)
@@ -95,6 +95,13 @@ def update_in_pipeline(annotator: BaseAnnotator, cas: CAS) -> Status:
     Blackboard().get("annotator_output_pipeline_map_buffer").map[pipeline.name] = (
         AnnotatorOutputs()
     )
+
+
+def update_in_pipeline(annotator: BaseAnnotator, cas: CAS) -> Status:
+    """
+    :return: The status of updating the annotator in a pipeline holding the CAS.
+    """
+    place_in_pipeline(annotator, cas)
     return annotator.update()
 
 

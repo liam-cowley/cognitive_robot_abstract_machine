@@ -14,9 +14,13 @@ from robokudo.analysis_engine import AnalysisEngineInterface
 from robokudo.annotators.collection_reader import CollectionReaderAnnotator
 from robokudo.annotators.image_preprocessor import ImagePreprocessorAnnotator
 from robokudo.annotators.query import QueryAnnotator
+from robokudo.behaviours.shared_world import JoinSharedWorld
 from robokudo.behaviours.query_stream import ContinueQueryStream, QueryStream
 from robokudo.descriptors.analysis_engines.subtree_find_basket import (
     Subtree as FindBasketSubtree,
+)
+from robokudo.descriptors.analysis_engines.subtree_tshirt_keypoints import (
+    Subtree as TShirtKeypointsSubtree,
 )
 from robokudo.descriptors.analysis_engines.subtree_tshirt_pile import (
     Subtree as TShirtPileSubtree,
@@ -27,6 +31,7 @@ from robokudo.descriptors.factories.cr_descriptor_factory import (
 from robokudo.idioms import pipeline_init
 from robokudo.pipeline import Pipeline
 from robokudo.tree_components.query_based_task_scheduler import QueryBasedScheduler
+from robokudo.utils.file_loader import FileLoader
 from semantic_digital_twin.robots.hsrb import HSRBGripper
 
 # %% queries
@@ -48,6 +53,11 @@ class DoingLaundryQuery(StrEnum):
     Answer once with the pose of each laundry basket in view.
     """
 
+    FOLDING_KEYPOINTS = "folding-keypoints"
+    """
+    Answer once with the keypoints of each T-shirt lying on the surface in view.
+    """
+
 
 # %% analysis engine
 
@@ -66,8 +76,9 @@ class AnalysisEngine(AnalysisEngineInterface):
 
     def implementation(self) -> Pipeline:
         """
-        :return: A pipeline that takes up the next query, or keeps the current one while
-            it streams, reads and preprocesses a frame and runs the query's subtree on
+        :return: A pipeline that shares RoboKudo's world with the process serving the
+            robot's world, takes up the next query, or keeps the current one while it
+            streams, reads and preprocesses a frame and runs the query's subtree on
             it, aborting a query whose name it does not know.
         """
         query_stream = QueryStream()
@@ -88,6 +99,12 @@ class AnalysisEngine(AnalysisEngineInterface):
                         gripper_maximum_opening=HSRBGripper.maximum_opening_width,
                     ).implementation(),
                     DoingLaundryQuery.FIND_BASKET: FindBasketSubtree().implementation(),
+                    DoingLaundryQuery.FOLDING_KEYPOINTS: TShirtKeypointsSubtree(
+                        keypoint_model_directory=FileLoader.get_path_to_file_in_ros_package(
+                            ros_pkg_name="robokudo_suturo",
+                            relative_path="weights/tshirt_keypoint_model",
+                        )
+                    ).implementation(),
                 },
                 filter_fn=lambda query: query.query,
             )
@@ -96,6 +113,7 @@ class AnalysisEngine(AnalysisEngineInterface):
         pipeline = Pipeline("DoingLaundryPipeline")
         pipeline.add_children(
             [
+                JoinSharedWorld(),
                 current_query,
                 CollectionReaderAnnotator(
                     descriptor=CollectionReaderDescriptorFactory.create_descriptor(

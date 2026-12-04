@@ -59,7 +59,7 @@ from robokudo.datasets.tshirt_keypoints.scene import (
     SurroundingsSampler,
     TShirtScene,
 )
-from robokudo.types.tshirt_keypoints import Side, TShirtKeypoint
+from semantic_digital_twin.world_description.cloth import Side, TShirtKeypoint
 
 from .dataset.flat_tshirt_garment import FlatTShirtGarment
 
@@ -301,6 +301,101 @@ def test_each_one_arm_fold_moves_the_part_it_is_named_for(
     assert distances[1] < 0.0
 
 
+# %% loose and drifting folds
+
+
+def test_a_fold_turned_a_quarter_stands_its_flap_up_over_its_line(
+    garment: GarmentMesh, flat_tshirt: FlatTShirtGarment, left_over_right: GarmentFold
+) -> None:
+    """
+    Turning the flap only a quarter puts the left sleeve straight above the fold line,
+    as high above it as it lay away from it.
+    """
+    standing = replace(left_over_right, turn_angle=math.pi / 2.0)
+
+    sleeve = standing.apply(garment=garment).keypoint_position(
+        keypoint=TShirtKeypoint.SLEEVE_LEFT_TOP
+    )
+
+    flat_sleeve = flat_tshirt.position(keypoint=TShirtKeypoint.SLEEVE_LEFT_TOP)
+    distance = left_over_right.line.signed_distances(points=flat_sleeve[None, :2])[0]
+    assert sleeve[0] == pytest.approx(left_over_right.line.point[0])
+    assert sleeve[1] == pytest.approx(flat_sleeve[1])
+    assert sleeve[2] >= distance
+
+
+def test_a_drifting_fold_shifts_its_far_edge_by_the_drift_and_keeps_its_crease(
+    garment: GarmentMesh, left_over_right: GarmentFold
+) -> None:
+    """
+    The flap's cloth farthest from the line moves by the whole drift, and each point of
+    the flap by the share of it its distance from the line gives.
+    """
+    drift = np.array([0.0, 0.03])
+    drifting = replace(left_over_right, flap_drift=drift)
+
+    shifts = (
+        drifting.apply(garment=garment).vertices[:, :2]
+        - left_over_right.apply(garment=garment).vertices[:, :2]
+    )
+
+    distances = left_over_right.line.signed_distances(points=garment.vertices[:, :2])
+    flap = distances > 0.0
+    assert shifts[flap] == pytest.approx(
+        np.outer(distances[flap] / distances[flap].max(), drift)
+    )
+    assert np.array_equal(shifts[~flap], np.zeros_like(shifts[~flap]))
+
+
+def test_a_sampler_without_loose_folds_lays_every_flap_flat_where_it_turns(
+    garment: GarmentMesh,
+) -> None:
+    """
+    By default every sampled fold turns its flap all the way over, without drift.
+    """
+    random = np.random.default_rng(1)
+    sampler = OneArmFoldSampler()
+
+    folds = [
+        fold
+        for _ in range(10)
+        for fold in sampler.fold(garment=garment, random=random).folds
+    ]
+
+    assert folds
+    assert all(fold.turn_angle == math.pi for fold in folds)
+    assert all(np.array_equal(fold.flap_drift, np.zeros(2)) for fold in folds)
+
+
+def test_a_sampler_of_loose_folds_leaves_only_the_last_flap_leaning(
+    garment: GarmentMesh,
+) -> None:
+    """
+    A sampler that always folds loosely turns the last flap of a sequence between its
+    least angle and a half turn, lays every earlier flap flat, and drifts each flap by
+    no more than it allows.
+    """
+    random = np.random.default_rng(2)
+    sampler = OneArmFoldSampler(loose_fold_probability=1.0, maximum_flap_drift=0.04)
+
+    sequences = [sampler.fold(garment=garment, random=random).folds for _ in range(20)]
+
+    sequences = [folds for folds in sequences if folds]
+    last_turn_angles = np.array([folds[-1].turn_angle for folds in sequences])
+    earlier_turn_angles = [
+        fold.turn_angle for folds in sequences for fold in folds[:-1]
+    ]
+    drifts = np.array(
+        [np.linalg.norm(fold.flap_drift) for folds in sequences for fold in folds]
+    )
+    assert last_turn_angles.min() >= sampler.minimum_turn_angle
+    assert last_turn_angles.max() < math.pi
+    assert earlier_turn_angles
+    assert all(turn_angle == math.pi for turn_angle in earlier_turn_angles)
+    assert drifts.max() <= sampler.maximum_flap_drift
+    assert drifts.min() > 0.0
+
+
 # %% turning over and pulling out of shape
 
 
@@ -308,8 +403,8 @@ def test_a_turned_over_garment_lies_mirrored_with_its_lower_layer_on_top(
     garment: GarmentMesh,
 ) -> None:
     """
-    Turning over about the x-axis mirrors the garment across it, and puts the cloth
-    that lay highest lowest, still on the table.
+    Turning over about the x-axis mirrors the garment across it, and puts the cloth that
+    lay highest lowest, still on the table.
     """
     turned = garment.turned_over()
 
@@ -548,6 +643,7 @@ def test_the_rendered_garment_lies_where_the_camera_model_projects_it(
 ) -> None:
     """
     MuJoCo renders with the HSR camera's focal lengths and off-centre principal point:
+
     the straight edges of the shirt's body show where the camera model projects them.
     """
     scene = scene_of(garment=garment, world_T_camera=camera_above(height=1.0))
@@ -678,8 +774,8 @@ def test_a_yolo_label_has_the_box_and_only_the_visible_keypoints(
     mixed_labels: list[KeypointLabel],
 ) -> None:
     """
-    Coordinates are fractions of the image's size; keypoints the camera does not see
-    are left unlabelled.
+    Coordinates are fractions of the image's size; keypoints the camera does not see are
+    left unlabelled.
     """
     box = PixelBox(left=0.0, top=0.0, width=320.0, height=240.0)
 

@@ -136,6 +136,23 @@ class Plane(Annotation):
         offset = self.model[3]
         return (points @ normal + offset) / np.linalg.norm(normal) * np.sign(offset)
 
+    def point_on_ray(
+        self, *, direction: npt.NDArray[np.float64], height: float
+    ) -> npt.NDArray[np.float64] | None:
+        """
+        :param direction: The direction of a ray from the origin of the plane's frame.
+        :param height: A height above the plane, on the side the origin lies on.
+        :return: The point of the ray at that height, or ``None`` if the ray never comes
+            down to it.
+        """
+        origin_height, direction_height = self.heights(
+            np.vstack([np.zeros(3), direction])
+        )
+        descent = origin_height - direction_height
+        if descent <= 0.0 or height >= origin_height:
+            return None
+        return direction * (origin_height - height) / descent
+
 
 @dataclass
 class Shape(Annotation):

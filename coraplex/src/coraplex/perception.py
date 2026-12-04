@@ -6,7 +6,6 @@ the interfaces and statechart task that perceive through the world or RoboKudo.
 from __future__ import annotations
 
 import logging
-import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -25,8 +24,6 @@ from krrood.patterns.called_positionally import called_positionally
 from rclpy.action import ActionClient
 from rclpy.action.client import ClientGoalHandle
 from rclpy.node import Node
-from rclpy.qos import QoSProfile
-from rclpy.subscription import Subscription
 from rclpy.task import Future
 from rosidl_runtime_py.utilities import get_action, get_message
 from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
@@ -65,7 +62,6 @@ from semantic_digital_twin.world_description.world_entity import (
     Body,
     Region,
 )
-from std_msgs.msg import Float64MultiArray
 from typing_extensions import Any, Callable, Self, TYPE_CHECKING
 
 from coraplex.datastructures.enums import PerceptionSource
@@ -976,19 +972,14 @@ class DoingLaundryInterface(StrEnum):
 
     T_SHIRT_PILE_QUERY = "tshirt-pile"
     """
-    The query after which the engine streams a grasp on the laundry in a basket until the
-    query is canceled.
+    The query after which the engine records a grasp on the laundry in a basket in the
+    world it shares, frame after frame until the query is canceled.
     """
 
     FIND_BASKET_QUERY = "find-basket"
     """
-    The query the engine answers once with the pose of each laundry basket in view.
-    """
-
-    GRASP_TOPIC = "/basket_tshirt_grasp_pose"
-    """
-    The topic the engine streams the grasp on, as a homogeneous transformation matrix in
-    the map frame, row by row.
+    The query the engine answers once with the pose of each laundry basket in view,
+    recording each basket in the world it shares.
     """
 
 
@@ -1096,18 +1087,23 @@ class LaundryBasketPerception(
 ):
     """
     Statechart node that asks RoboKudo's doing-laundry engine for the laundry baskets in
-    view and moves a basket to the one seen nearest to it. The basket keeps its
-    orientation, which the engine estimates only up to half a turn.
-    """
+    view, which the engine records in the world it shares, and finds the recorded basket
+    at the one seen closest to the robot, the only basket the robot drives to.
 
-    basket: LaundryBasket
-    """
-    The basket to move to where it was seen, attached by a connection that takes a pose.
+    .. note::
+       The engine's world update may arrive after its answer, so the node waits until
+       the world holds a basket.
     """
 
     server_timeout: timedelta = field(default=timedelta(seconds=10))
     """
     How long to wait for RoboKudo's query action before giving up.
+    """
+
+    found_basket: LaundryBasket | None = field(init=False, default=None)
+    """
+    The basket the engine recorded where it saw the basket closest to the robot, None
+    until found.
     """
 
     _query: DoingLaundryQuery | None = field(init=False, default=None, repr=False)
@@ -1130,19 +1126,20 @@ class LaundryBasketPerception(
 
     def on_start(self) -> None:
         """
-        :meth:`StatechartNode.on_start`, due to send the query on its next tick.
+        :meth:`StatechartNode.on_start`, due to send the query on its next tick and
+        forgetting the basket an earlier start found.
         """
         self._query_due = True
+        self.found_basket = None
 
     def on_tick(self) -> ObservationStateValue | None:
         """
         :meth:`StatechartNode.on_tick`, sending the query once started and observing true
-        once the basket was moved to where it was seen and false once the query ended
-        without a basket in view.
+        once the basket was found and false once the query ended without a basket in
+        view.
 
         :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
             within :attr:`server_timeout`.
-        :raises AmbiguousDetection: If the world holds another laundry basket.
         """
         if self._query_due:
             if self._query is None:
@@ -1163,43 +1160,42 @@ class LaundryBasketPerception(
             return None
         world = self.context.world
         designators = self._query.result.result().result.res
-        detections = [
-            Detection.from_designator(
-                designator=designator, semantic_annotation=LaundryBasket, world=world
-            )
+        seen_positions = [
+            world.transform(
+                RoboKudoQuerying.pose_in(world, designator.pose[0]), world.root
+            ).position
             for designator in designators
             if designator.pose
         ]
-        if not detections:
+        if not seen_positions:
             logger.warning(
                 f"RoboKudo reported {len(designators)} object(s) for the find-basket "
                 f"query, none of them with a pose."
             )
             return ObservationStateValue.FALSE
-        basket_position = self.basket.root.global_pose.position
-        distances = [
-            float(
-                world.transform(detection.pose, world.root).position.euclidean_distance(
-                    basket_position
+        recorded_baskets = world.get_semantic_annotations_by_type(LaundryBasket)
+        if not recorded_baskets:
+            return None
+        robot_position = world.get_semantic_annotations_by_type(AbstractRobot)[
+            0
+        ].root.global_pose.position
+        closest_seen_position = min(
+            seen_positions,
+            key=lambda position: float(position.euclidean_distance(robot_position)),
+        )
+        self.found_basket = min(
+            recorded_baskets,
+            key=lambda basket: float(
+                basket.root.global_pose.position.euclidean_distance(
+                    closest_seen_position
                 )
-            )
-            for detection in detections
-        ]
-        for detection, distance in zip(detections, distances):
-            world_P_detection = world.transform(detection.pose, world.root)
-            logger.info(
-                f"RoboKudo sees a basket in {detection.pose.reference_frame.name} at "
-                f"x={float(world_P_detection.x):.2f} y={float(world_P_detection.y):.2f} "
-                f"z={float(world_P_detection.z):.2f} in {world.root.name}, "
-                f"{distance:.2f} m from where it was assumed."
-            )
-        nearest = detections[distances.index(min(distances))]
-        nearest.apply_to(world, trust_orientation=False)
-        basket_pose = self.basket.root.global_pose
+            ),
+        )
+        basket_pose = self.found_basket.root.global_pose
         logger.info(
-            f"Moved the basket to the nearest of the {len(detections)} seen: "
+            f"RoboKudo found the basket {self.found_basket.name} at "
             f"x={float(basket_pose.x):.2f} y={float(basket_pose.y):.2f} "
-            f"yaw={math.degrees(float(basket_pose.yaw)):.0f} deg in {world.root.name}."
+            f"z={float(basket_pose.z):.2f} in {world.root.name}."
         )
         return ObservationStateValue.TRUE
 
@@ -1213,13 +1209,14 @@ class LaundryGraspPerception(
 ):
     """
     Statechart node that asks RoboKudo's doing-laundry engine where to take hold of the
-    laundry in a basket and records the first grasp the engine streams on the basket,
-    read in the world's root frame. Ending the node cancels the query.
+    laundry in a basket the engine recorded in the world it shares, and observes the
+    first grasp the engine records on the basket after the query. Ending the node
+    cancels the query.
     """
 
     basket: LaundryBasket
     """
-    The basket whose laundry to take hold of.
+    The basket whose laundry to take hold of, as the engine recorded it.
     """
 
     server_timeout: timedelta = field(default=timedelta(seconds=10))
@@ -1237,17 +1234,9 @@ class LaundryGraspPerception(
     Whether the node started since it last sent its query.
     """
 
-    _subscription: Subscription | None = field(init=False, default=None, repr=False)
+    _grasp_before_query: Pose | None = field(init=False, default=None, repr=False)
     """
-    The subscription to the streamed grasps, created when the node first sends its
-    query, None before.
-    """
-
-    _streamed_grasp: Float64MultiArray | None = field(
-        init=False, default=None, repr=False
-    )
-    """
-    The latest grasp the engine streamed since the query was sent, None before the first.
+    The grasp the basket held when the query was sent, which the engine has to replace.
     """
 
     @classproperty
@@ -1266,35 +1255,29 @@ class LaundryGraspPerception(
 
     def _send_query(self) -> None:
         """
-        Send the query and forget any grasp streamed before it, connected to RoboKudo's
-        query action and to the grasp topic the first time.
+        Send the query, connected to RoboKudo's query action the first time, and remember
+        the grasp the basket holds before it.
 
         :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
             within :attr:`server_timeout`.
         """
         if self._query is None:
-            ros_context = self.context.require_extension(
-                extension_type=RosContextExtension
-            )
             self._query = DoingLaundryQuery.connect(
                 query=DoingLaundryInterface.T_SHIRT_PILE_QUERY,
-                ros_context=ros_context,
+                ros_context=self.context.require_extension(
+                    extension_type=RosContextExtension
+                ),
                 server_timeout=self.server_timeout,
             )
-            self._subscription = ros_context.ros_node.create_subscription(
-                Float64MultiArray,
-                DoingLaundryInterface.GRASP_TOPIC,
-                self._keep_streamed_grasp,
-                QoSProfile(depth=1),
-            )
-        self._streamed_grasp = None
+        self._grasp_before_query = self.basket.laundry_grasp_pose
         self._query.send()
         self._query_due = False
 
     def on_tick(self) -> ObservationStateValue | None:
         """
         :meth:`StatechartNode.on_tick`, sending the query once started and observing true
-        once a grasp was recorded and false once the query ended without one.
+        once the engine recorded a grasp on the basket and false once the query ended
+        without one.
 
         :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
             within :attr:`server_timeout`.
@@ -1302,12 +1285,29 @@ class LaundryGraspPerception(
         if self._query_due:
             self._send_query()
             return None
-        if self._streamed_grasp is not None:
-            self._record_streamed_grasp()
+        grasp = self.basket.laundry_grasp_pose
+        if grasp is not None and grasp is not self._grasp_before_query:
+            world = self.context.world
+            world_T_grasp = world.transform(grasp, world.root)
+            logger.info(
+                f"RoboKudo recorded a grasp on the laundry at "
+                f"x={float(world_T_grasp.x):.2f} y={float(world_T_grasp.y):.2f} "
+                f"z={float(world_T_grasp.z):.2f} in {world.root.name}."
+            )
             return ObservationStateValue.TRUE
+        # Reading the grasp from the query's result instead, which the engine answers
+        # the streaming query with once it is canceled:
+        # if self._query.has_ended and self._query.result.result().result.res:
+        #     [designator] = self._query.result.result().result.res
+        #     world = self.context.world
+        #     with world.modify_world():
+        #         self.basket.update_laundry_grasp_pose(
+        #             RoboKudoQuerying.pose_in(world, designator.pose[0])
+        #         )
+        #     return ObservationStateValue.TRUE
         if self._query.was_rejected or self._query.has_ended:
             logger.warning(
-                "RoboKudo ended the T-shirt pile query without streaming a grasp."
+                "RoboKudo ended the T-shirt pile query without recording a grasp."
             )
             return ObservationStateValue.FALSE
         return None
@@ -1318,32 +1318,3 @@ class LaundryGraspPerception(
         streams until a newer query arrives.
         """
         self._query.cancel()
-
-    def _record_streamed_grasp(self) -> None:
-        """
-        Record the latest streamed grasp on the basket.
-        """
-        data = self._streamed_grasp.data
-        columns = self._streamed_grasp.layout.dim[-1].size
-        world = self.context.world
-        world_T_grasp = HomogeneousTransformationMatrix(
-            data=[
-                list(data[start : start + columns])
-                for start in range(0, len(data), columns)
-            ],
-            reference_frame=world.root,
-        )
-        logger.info(
-            f"RoboKudo streamed a grasp on the laundry at "
-            f"x={float(world_T_grasp.x):.2f} y={float(world_T_grasp.y):.2f} "
-            f"z={float(world_T_grasp.z):.2f} in {world.root.name}."
-        )
-        with world.modify_world():
-            self.basket.update_laundry_grasp_pose(world_T_grasp.pose)
-
-    @called_positionally
-    def _keep_streamed_grasp(self, grasp: Float64MultiArray) -> None:
-        """
-        :param grasp: The grasp the engine streamed.
-        """
-        self._streamed_grasp = grasp

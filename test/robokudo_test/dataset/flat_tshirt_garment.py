@@ -1,6 +1,6 @@
 """
-A small T-shirt mesh lying flat, shaped and stored like a FoldNet T-shirt, for testing the
-synthetic keypoint dataset without downloading FoldNet.
+A small T-shirt mesh lying flat, shaped and stored like a FoldNet T-shirt, for testing
+the synthetic keypoint dataset without downloading FoldNet.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from robokudo.datasets.tshirt_keypoints.garment import (
     FoldNetKeypoint,
     GarmentMesh,
 )
-from robokudo.types.tshirt_keypoints import TShirtKeypoint
+from semantic_digital_twin.world_description.cloth import TShirtKeypoint
 
 # %% the garment
 
@@ -31,8 +31,8 @@ from robokudo.types.tshirt_keypoints import TShirtKeypoint
 class FlatTShirtGarment:
     """
     A T-shirt whose outline runs through its keypoints in the order of
-    :class:`TShirtKeypoint`, its edge on the table and its inside raised by its thickness,
-    as the two layers of a FoldNet T-shirt are.
+    :class:`TShirtKeypoint`, its edge on the table and its inside raised by its
+    thickness, as the two layers of a FoldNet T-shirt are.
     """
 
     outline: dict[TShirtKeypoint, tuple[float, float]] = field(

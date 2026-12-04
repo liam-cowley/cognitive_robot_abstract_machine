@@ -16,7 +16,7 @@ import trimesh
 from huggingface_hub import snapshot_download
 
 from krrood.patterns.path_enumeration import PathEnumeration
-from robokudo.types.tshirt_keypoints import TShirtKeypoint
+from semantic_digital_twin.world_description.cloth import TShirtKeypoint
 
 # %% the FoldNet files
 

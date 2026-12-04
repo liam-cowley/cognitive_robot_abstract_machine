@@ -28,6 +28,8 @@ from semantic_digital_twin.world_description.cloth import (
     Cotton,
     Fabric,
     GarmentFile,
+    TShirtKeypoint,
+    TShirtKeypointPosition,
 )
 
 # %% fixtures
@@ -53,6 +55,25 @@ def grasp_points(t_shirt: TShirt) -> ClothGraspPoints:
         left_grasp_point=Point3(0.5, 0.2, 0.74, reference_frame=t_shirt._world.root),
         right_grasp_point=Point3(0.5, -0.2, 0.74, reference_frame=t_shirt._world.root),
     )
+
+
+@pytest.fixture
+def keypoint_grasp_points(t_shirt: TShirt) -> list[TShirtKeypointPosition]:
+    """
+    :return: Both shoulders of the T-shirt, in its world's frame.
+    """
+    return [
+        TShirtKeypointPosition(
+            keypoint=TShirtKeypoint.SHOULDER_LEFT,
+            point=Point3(0.5, 0.2, 0.74, reference_frame=t_shirt._world.root),
+            confidence=0.9,
+        ),
+        TShirtKeypointPosition(
+            keypoint=TShirtKeypoint.SHOULDER_RIGHT,
+            point=Point3(0.5, -0.2, 0.74, reference_frame=t_shirt._world.root),
+            confidence=0.6,
+        ),
+    ]
 
 
 @pytest.fixture
@@ -322,3 +343,57 @@ def test_a_t_shirt_keeps_its_unfolding_state_after_a_database_roundtrip(
         grasp_points.left_grasp_point.to_np(),
     )
     assert numpy.allclose(restored.fold.fold_point.to_np(), fold.fold_point.to_np())
+
+
+# %% keypoints as grasp points
+
+
+def test_a_t_shirt_has_no_keypoint_grasp_points_until_perception_finds_them(
+    t_shirt: TShirt,
+) -> None:
+    """
+    A T-shirt nobody looked at has no keypoints to take it by.
+    """
+    assert t_shirt.keypoint_grasp_points == []
+
+
+def test_a_t_shirt_records_the_keypoints_perception_found_as_grasp_points(
+    t_shirt: TShirt, keypoint_grasp_points: list[TShirtKeypointPosition]
+) -> None:
+    """
+    The keypoints perception last found are the T-shirt's keypoint grasp points.
+    """
+    with t_shirt._world.modify_world():
+        t_shirt.update_keypoint_grasp_points(
+            keypoint_grasp_points=keypoint_grasp_points
+        )
+
+    assert t_shirt.keypoint_grasp_points == keypoint_grasp_points
+
+
+def test_a_t_shirt_keeps_its_keypoint_grasp_points_after_a_json_roundtrip(
+    t_shirt: TShirt, keypoint_grasp_points: list[TShirtKeypointPosition]
+) -> None:
+    """
+    The keypoints travel with the T-shirt when it is serialized, as worlds do to
+    synchronize.
+    """
+    with t_shirt._world.modify_world():
+        t_shirt.update_keypoint_grasp_points(
+            keypoint_grasp_points=keypoint_grasp_points
+        )
+    serialized = t_shirt.to_json()
+    tracker = WorldEntityWithIDKwargsTracker.from_world(t_shirt._world)
+
+    restored = TShirt.from_json(data=serialized, **tracker.create_kwargs())
+
+    assert [
+        (position.keypoint, position.confidence)
+        for position in restored.keypoint_grasp_points
+    ] == [
+        (position.keypoint, position.confidence) for position in keypoint_grasp_points
+    ]
+    assert numpy.allclose(
+        [position.point.to_np() for position in restored.keypoint_grasp_points],
+        [position.point.to_np() for position in keypoint_grasp_points],
+    )

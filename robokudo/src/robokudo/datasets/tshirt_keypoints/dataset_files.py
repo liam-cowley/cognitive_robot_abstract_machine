@@ -14,7 +14,7 @@ from robokudo.datasets.tshirt_keypoints.labels import (
     KeypointVisibility,
     PixelBox,
 )
-from robokudo.types.tshirt_keypoints import TShirtKeypoint
+from semantic_digital_twin.world_description.cloth import TShirtKeypoint
 
 # %% COCO keypoint annotations
 
@@ -346,6 +346,18 @@ class FoldRecord:
     line_direction: list[float]
     """
     The (x, y) direction of the fold line; the part to its left was folded over.
+    """
+
+    turn_angle: float
+    """
+    How far the flap was turned about the fold line, in radians; :math:`\\pi` laid it
+    flat.
+    """
+
+    flap_drift: list[float]
+    """
+    The (x, y) shift of the flap's far edge away from where turning it over laid it, in
+    metres.
     """
 
 

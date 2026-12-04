@@ -17,9 +17,9 @@ from robokudo.types.tshirt_keypoints import (
     RigidMotionOnTable,
     TrackedTShirtKeypoints,
     TShirtFoldState,
-    TShirtKeypoint,
     TShirtKeypointObservation,
 )
+from semantic_digital_twin.world_description.cloth import TShirtKeypoint
 
 # %% fixtures
 
@@ -255,8 +255,8 @@ def test_a_shirt_detected_as_its_mirror_image_keeps_its_sides(
     flat_shirt: dict[TShirtKeypoint, npt.NDArray[np.float64]],
 ) -> None:
     """
-    Detections whose left and right are swapped are swapped back, judged by the
-    tracked keypoints, instead of being rejected as jumps.
+    Detections whose left and right are swapped are swapped back, judged by the tracked
+    keypoints, instead of being rejected as jumps.
     """
     mirrored = {
         keypoint.mirrored: position for keypoint, position in flat_shirt.items()
@@ -279,8 +279,8 @@ def test_an_unexpected_fold_state_counts_once_it_stays_for_the_confirmation_fram
     tracker: TrackedTShirtKeypoints,
 ) -> None:
     """
-    A fold that failed shows as the detector seeing another fold state than the
-    expected one, frame after frame; a single frame does not count.
+    A fold that failed shows as the detector seeing another fold state than the expected
+    one, frame after frame; a single frame does not count.
     """
     mismatches = []
 

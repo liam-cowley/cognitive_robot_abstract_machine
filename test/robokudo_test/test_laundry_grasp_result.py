@@ -1,6 +1,6 @@
 """
-Tests for publishing the steady grasp on the laundry in a basket as a homogeneous
-transformation matrix in the world frame, and offering it as the active query's result.
+Tests for offering the steady grasp on the laundry in a basket as the active query's
+result.
 """
 
 from __future__ import annotations
@@ -8,16 +8,13 @@ from __future__ import annotations
 # %% Imports
 import numpy as np
 import pytest
-import rclpy
 from krrood_spatial_math.spatial_types import Pose
 from py_trees.blackboard import Blackboard
 from py_trees.common import Status
-from rclpy.node import Node
 from semantic_digital_twin.adapters.ros.msg_converter import SemDTToRos2Converter
 from semantic_digital_twin.world import World
-from std_msgs.msg import Float64MultiArray
 
-from robokudo.annotators.laundry_grasp_publisher import LaundryGraspPublisher
+from robokudo.annotators.laundry_grasp_result import LaundryGraspResultAnnotator
 from robokudo.cas import CAS
 from robokudo.identifier import BBIdentifier
 from robokudo.types.annotation import Classification
@@ -37,31 +34,12 @@ pytestmark = pytest.mark.usefixtures("annotator_output_buffer")
 
 
 @pytest.fixture
-def publisher(node: Node) -> LaundryGraspPublisher:
+def result_annotator() -> LaundryGraspResultAnnotator:
     """
-    :return: A publisher whose ROS publisher is set up on the test node.
+    :return: The annotator, with no interim result offered yet.
     """
     Blackboard().set(BBIdentifier.QUERY_INTERIM_RESULT, None)
-    annotator = LaundryGraspPublisher()
-    annotator.setup()
-    return annotator
-
-
-@pytest.fixture
-def received_matrices(
-    node: Node, publisher: LaundryGraspPublisher
-) -> list[Float64MultiArray]:
-    """
-    :return: The messages received on the publisher's topic, filled while spinning.
-    """
-    messages: list[Float64MultiArray] = []
-    node.create_subscription(
-        Float64MultiArray,
-        publisher.descriptor.parameters.topic_name,
-        messages.append,
-        10,
-    )
-    return messages
+    return LaundryGraspResultAnnotator()
 
 
 def laundry_grasp(*, world: World, x: float, height: float) -> LaundryGraspAnnotation:
@@ -104,75 +82,36 @@ def cas_with_steady_grasp(
     return cas
 
 
-def spin_until_received(
-    *, node: Node, messages: list[Float64MultiArray], timeout_seconds: float = 5.0
-) -> None:
-    """
-    Spin the node until a message arrives.
-    """
-    for _ in range(int(timeout_seconds / 0.1)):
-        if messages:
-            return
-        rclpy.spin_once(node, timeout_sec=0.1)
-
-
-# %% Publishing
-
-
-def test_the_steady_grasp_is_published_as_its_matrix_in_the_world_frame(
-    node: Node,
-    publisher: LaundryGraspPublisher,
-    received_matrices: list[Float64MultiArray],
-    cas_with_steady_grasp: CAS,
-    steady_grasp: LaundryGraspAnnotation,
-) -> None:
-    """
-    The message holds the rotation and translation of the steady grasp, not of this
-    frame's grasp, row by row as its layout describes.
-    """
-    status = update_in_pipeline(publisher, cas_with_steady_grasp)
-    spin_until_received(node=node, messages=received_matrices)
-
-    (message,) = received_matrices
-    shape = tuple(dimension.size for dimension in message.layout.dim)
-    assert status == Status.SUCCESS
-    np.testing.assert_allclose(
-        np.array(message.data).reshape(shape), steady_grasp.grasp_pose.to_np()
-    )
+# %% Offering the result
 
 
 def test_the_steady_grasp_is_offered_as_the_active_query_result(
-    publisher: LaundryGraspPublisher,
+    result_annotator: LaundryGraspResultAnnotator,
     cas_with_steady_grasp: CAS,
     steady_grasp: LaundryGraspAnnotation,
 ) -> None:
     """
-    A newer query ends the active goal with the grasp published last.
+    The result holds the steady grasp, not this frame's grasp.
     """
-    update_in_pipeline(publisher, cas_with_steady_grasp)
+    status = update_in_pipeline(result_annotator, cas_with_steady_grasp)
 
     (designator,) = Blackboard().get(BBIdentifier.QUERY_INTERIM_RESULT).res
+    assert status == Status.SUCCESS
     assert designator.pose == [SemDTToRos2Converter.convert(steady_grasp.grasp_pose)]
 
 
-def test_a_frame_without_a_steady_grasp_publishes_nothing(
-    node: Node,
-    publisher: LaundryGraspPublisher,
-    received_matrices: list[Float64MultiArray],
-    cas_with_steady_grasp: CAS,
+def test_a_frame_without_a_steady_grasp_offers_no_result(
+    result_annotator: LaundryGraspResultAnnotator, cas_with_steady_grasp: CAS
 ) -> None:
     """
-    Until a grasp is held steady, the frame neither publishes nor offers a result.
+    Until a grasp is held steady, the frame offers no result.
     """
     cas_with_steady_grasp.annotations = [
         annotation
         for annotation in cas_with_steady_grasp.annotations
         if not isinstance(annotation, SteadyLaundryGraspAnnotation)
     ]
-
-    status = update_in_pipeline(publisher, cas_with_steady_grasp)
-    spin_until_received(node=node, messages=received_matrices, timeout_seconds=0.5)
+    status = update_in_pipeline(result_annotator, cas_with_steady_grasp)
 
     assert status == Status.SUCCESS
-    assert received_matrices == []
     assert Blackboard().get(BBIdentifier.QUERY_INTERIM_RESULT) is None

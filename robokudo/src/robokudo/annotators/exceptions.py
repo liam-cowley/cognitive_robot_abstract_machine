@@ -276,3 +276,42 @@ class RobotVoiceMessagesUnavailable(RoboKudoError, ImportError):
 
     def suggest_correction(self) -> str:
         return "source the robot's ROS workspace, e.g. ~/hsr_core/install/setup.bash."
+
+
+# %% T-shirt keypoints
+
+
+@dataclass
+class SurfacePlaneMissing(RoboKudoError, LookupError):
+    """
+    T-shirt keypoints are placed on the surface the shirt lies on, but no plane was
+    detected in the CAS.
+    """
+
+    def error_message(self) -> str:
+        return "No plane was detected to place the T-shirt's keypoints on."
+
+    def suggest_correction(self) -> str:
+        return "run a PlaneAnnotator before the TShirtKeypointAnnotator."
+
+
+@dataclass
+class TShirtNotAnnotated(RoboKudoError, LookupError):
+    """
+    Keypoints were found on a T-shirt whose body in the world is not annotated as a
+    :class:`~semantic_digital_twin.semantic_annotations.semantic_annotations.TShirt`.
+    """
+
+    body: Body
+    """
+    The body the world connector made of the T-shirt.
+    """
+
+    def error_message(self) -> str:
+        return f"The body {self.body.name} has no T-shirt annotation to record the keypoints on."
+
+    def suggest_correction(self) -> str:
+        return (
+            "map the T-shirt class to TShirt in a SemanticAnnotationConnector that runs "
+            "before the keypoints are recorded."
+        )

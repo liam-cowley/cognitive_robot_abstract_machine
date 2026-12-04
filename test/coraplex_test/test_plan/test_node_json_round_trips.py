@@ -438,9 +438,7 @@ def _navigation_and_perception_cases() -> list[ActionRoundTripCase]:
         ),
         ActionRoundTripCase(
             perception.LaundryBasketPerception,
-            lambda world: [
-                perception.LaundryBasketPerception(basket=_laundry_basket(world))
-            ],
+            lambda world: [perception.LaundryBasketPerception()],
         ),
         ActionRoundTripCase(
             perception.LaundryGraspPerception,

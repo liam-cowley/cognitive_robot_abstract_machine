@@ -8,6 +8,7 @@ world's kinematic structure holds no cloth.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import cached_property
 from importlib.resources import files
 from pathlib import Path
@@ -170,6 +171,98 @@ class GarmentFile(PathEnumeration):
         :return: The garment as one sheet of triangles, placed in the world frame.
         """
         return Mesh(filename=str(self), origin=world_T_garment)
+
+
+# %% T-shirt keypoints
+
+
+class Side(StrEnum):
+    """
+    The side of a T-shirt a keypoint lies on, seen from the shirt itself.
+    """
+
+    LEFT = "left"
+    RIGHT = "right"
+
+    @property
+    def opposite(self) -> Side:
+        """
+        The other side.
+        """
+        return Side.RIGHT if self is Side.LEFT else Side.LEFT
+
+
+class TShirtKeypoint(StrEnum):
+    """
+    A physical point on a T-shirt, which keeps its identity however the shirt is folded.
+
+    The members, their values and their order are those of the aRTF Clothes dataset.
+    """
+
+    SHOULDER_LEFT = "shoulder_left"
+    NECK_LEFT = "neck_left"
+    NECK_RIGHT = "neck_right"
+    SHOULDER_RIGHT = "shoulder_right"
+    SLEEVE_RIGHT_TOP = "sleeve_right_top"
+    SLEEVE_RIGHT_BOTTOM = "sleeve_right_bottom"
+    ARMPIT_RIGHT = "armpit_right"
+    WAIST_RIGHT = "waist_right"
+    WAIST_LEFT = "waist_left"
+    ARMPIT_LEFT = "armpit_left"
+    SLEEVE_LEFT_BOTTOM = "sleeve_left_bottom"
+    SLEEVE_LEFT_TOP = "sleeve_left_top"
+
+    @property
+    def side(self) -> Side:
+        """
+        The side of the shirt the keypoint lies on.
+        """
+        (side,) = [Side(word) for word in self.value.split("_") if word in tuple(Side)]
+        return side
+
+    def on_side(self, *, side: Side) -> TShirtKeypoint:
+        """
+        :param side: A side of the shirt.
+        :return: This keypoint, or the same point on the other side, whichever lies on
+            the given side.
+        """
+        return self if self.side is side else self.mirrored
+
+    @property
+    def mirrored(self) -> TShirtKeypoint:
+        """
+        The same point on the other side of the shirt, which a detector confuses with
+        this one when it takes the shirt for its mirror image.
+        """
+        return TShirtKeypoint(
+            "_".join(
+                Side(word).opposite if word in tuple(Side) else word
+                for word in self.value.split("_")
+            )
+        )
+
+
+@dataclass
+class TShirtKeypointPosition:
+    """
+    Where perception last found a keypoint of a T-shirt.
+    """
+
+    keypoint: TShirtKeypoint
+    """
+    The keypoint.
+    """
+
+    point: Point3
+    """
+    The keypoint on the T-shirt's surface.
+    """
+
+    confidence: float
+    """
+    How sure the keypoint detector is of the keypoint, between 0 and 1; not a
+    calibrated probability and not a distance.
+    """
 
 
 # %% unfolding

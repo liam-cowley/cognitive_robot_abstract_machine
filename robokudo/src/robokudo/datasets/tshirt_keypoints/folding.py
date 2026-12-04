@@ -13,7 +13,7 @@ import numpy.typing as npt
 from scipy.spatial import cKDTree
 
 from robokudo.datasets.tshirt_keypoints.garment import GarmentMesh
-from robokudo.types.tshirt_keypoints import Side, TShirtKeypoint
+from semantic_digital_twin.world_description.cloth import Side, TShirtKeypoint
 
 # %% fold lines
 
@@ -150,6 +150,18 @@ class GarmentFold:
     lying beneath it.
     """
 
+    turn_angle: float = math.pi
+    """
+    How far the flap is turned about the line, in radians: :math:`\\pi` lays it flat on
+    the cloth, a smaller angle leaves it leaning up from the line.
+    """
+
+    flap_drift: npt.NDArray[np.float64] = field(default_factory=lambda: np.zeros(2))
+    """
+    The (x, y) shift, in metres, of the flap's cloth farthest from the line; cloth
+    nearer the line shifts in proportion to its distance, so the crease stays in place.
+    """
+
     def apply(self, *, garment: GarmentMesh) -> GarmentMesh:
         """
         :param garment: A garment lying on the table.
@@ -157,18 +169,28 @@ class GarmentFold:
             the side folded over.
         """
         horizontal = garment.vertices[:, :2]
-        folded = self.line.signed_distances(points=horizontal) > 0.0
+        distances = self.line.signed_distances(points=horizontal)
+        folded = distances > 0.0
         if not folded.any() or folded.all():
             return garment
-        mirrored = self.line.mirror(points=horizontal[folded])
+        flap_distances = distances[folded]
+        normal = np.array([-self.line.direction[1], self.line.direction[0]])
+        turned = (
+            horizontal[folded]
+            - np.outer(flap_distances * (1.0 - math.cos(self.turn_angle)), normal)
+            + np.outer(flap_distances / flap_distances.max(), self.flap_drift)
+        )
         heights = garment.vertices[folded, 2]
         landing_heights = self.landing_heights(
-            resting=garment.vertices[~folded], points=mirrored
+            resting=garment.vertices[~folded], points=turned
         )
         vertices = garment.vertices.copy()
-        vertices[folded, :2] = mirrored
+        vertices[folded, :2] = turned
         vertices[folded, 2] = (
-            landing_heights + self.layer_gap + (heights.max() - heights)
+            landing_heights
+            + self.layer_gap
+            + (heights.max() - heights)
+            + flap_distances * math.sin(self.turn_angle)
         )
         return replace(garment, vertices=vertices)
 
@@ -237,6 +259,23 @@ class OneArmFoldSampler:
     in metres.
     """
 
+    loose_fold_probability: float = 0.0
+    """
+    The probability that the last fold of a sequence leaves its flap leaning up from the
+    fold line instead of laying it flat.
+    """
+
+    minimum_turn_angle: float = math.radians(155.0)
+    """
+    The least a loose fold turns its flap about the fold line, in radians.
+    """
+
+    maximum_flap_drift: float = 0.0
+    """
+    The most, in metres, that a fold shifts its flap's far edge away from where turning
+    it over lays it.
+    """
+
     def fold(
         self, *, garment: GarmentMesh, random: np.random.Generator
     ) -> FoldedGarment:
@@ -246,11 +285,25 @@ class OneArmFoldSampler:
         :return: The shirt after a random sequence of folds, and the folds.
         """
         folds = []
-        for _ in range(int(random.integers(0, self.maximum_folds + 1))):
+        count = int(random.integers(0, self.maximum_folds + 1))
+        for index in range(count):
             fold = self.random_fold(garment=garment, random=random)
+            if index == count - 1 and self.loose_fold_probability > 0.0:
+                self.loosen(fold=fold, random=random)
             garment = fold.apply(garment=garment)
             folds.append(fold)
         return FoldedGarment(garment=garment, folds=folds)
+
+    def loosen(self, *, fold: GarmentFold, random: np.random.Generator) -> None:
+        """
+        Leave the fold's flap leaning up from its line, with the sampler's
+        :attr:`loose_fold_probability`.
+
+        :param fold: The last fold of a sequence; a later fold would press its flap flat.
+        :param random: The source of randomness.
+        """
+        if random.random() < self.loose_fold_probability:
+            fold.turn_angle = random.uniform(self.minimum_turn_angle, math.pi)
 
     def random_fold(
         self, *, garment: GarmentMesh, random: np.random.Generator
@@ -258,7 +311,8 @@ class OneArmFoldSampler:
         """
         :param garment: A T-shirt, flat or already folded.
         :param random: The source of randomness.
-        :return: A fold of a random kind and side, placed by the shirt's keypoints.
+        :return: A fold of a random kind and side, placed by the shirt's keypoints and
+            drifting as far as the sampler allows, its flap laid flat.
         """
         kind = OneArmFoldKind(random.choice(list(OneArmFoldKind)))
         side = Side(random.choice(list(Side)))
@@ -269,7 +323,13 @@ class OneArmFoldSampler:
             random=random,
         )
         angle = random.uniform(-self.maximum_line_turn, self.maximum_line_turn)
-        return GarmentFold(kind=kind, side=side, line=line.turned(angle=angle))
+        fold = GarmentFold(kind=kind, side=side, line=line.turned(angle=angle))
+        if self.maximum_flap_drift > 0.0:
+            drift_angle = random.uniform(0.0, 2.0 * math.pi)
+            fold.flap_drift = random.uniform(0.0, self.maximum_flap_drift) * np.array(
+                [math.cos(drift_angle), math.sin(drift_angle)]
+            )
+        return fold
 
     def fold_line(
         self,

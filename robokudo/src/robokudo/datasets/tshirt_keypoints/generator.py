@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -177,6 +177,12 @@ class TShirtKeypointDatasetGenerator:
     maximum_outline_shift: float = 0.03
     """
     The most, in metres, that a T-shirt's cloth is pulled out of its sewn shape.
+    """
+
+    maximum_folded_outline_shift: float = 0.0
+    """
+    The most, in metres, that a T-shirt's cloth is shifted across the table once it is
+    folded, every layer at a point alike, so that its folds lie unevenly.
     """
 
     maximum_wrinkle_height: float = 0.02
@@ -393,6 +399,13 @@ class TShirtKeypointDatasetGenerator:
                 random=random, maximum_shift=self.maximum_outline_shift
             ).distort(garment=flat)
             folded = self.fold_sampler.fold(garment=flat, random=random)
+            if self.maximum_folded_outline_shift > 0.0:
+                folded = replace(
+                    folded,
+                    garment=OutlineDistortion.random(
+                        random=random, maximum_shift=self.maximum_folded_outline_shift
+                    ).distort(garment=folded.garment),
+                )
             garment = self.garment_placement.place(
                 garment=WrinkleField.random(
                     random=random,
@@ -471,6 +484,8 @@ class TShirtKeypointDatasetGenerator:
                         side=fold.side,
                         line_point=fold.line.point.tolist(),
                         line_direction=fold.line.direction.tolist(),
+                        turn_angle=fold.turn_angle,
+                        flap_drift=fold.flap_drift.tolist(),
                     )
                     for fold in folded.folds
                 ],

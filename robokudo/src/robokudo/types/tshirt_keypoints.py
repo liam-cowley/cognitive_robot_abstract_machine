@@ -11,73 +11,56 @@ from enum import StrEnum
 import numpy as np
 import numpy.typing as npt
 
+from robokudo.types.core import Annotation
+from robokudo.types.cv import Point2D
+from robokudo.types.laundry import DetectedClassName
+from semantic_digital_twin.world_description.cloth import (
+    TShirtKeypoint,
+    TShirtKeypointPosition,
+)
+
 # %% the keypoints
 
 
-class Side(StrEnum):
+class TShirtClassName(DetectedClassName):
     """
-    The side of a T-shirt a keypoint lies on, seen from the shirt itself.
-    """
-
-    LEFT = "left"
-    RIGHT = "right"
-
-    @property
-    def opposite(self) -> Side:
-        """
-        The other side.
-        """
-        return Side.RIGHT if self is Side.LEFT else Side.LEFT
-
-
-class TShirtKeypoint(StrEnum):
-    """
-    A physical point on a T-shirt, which keeps its identity however the shirt is folded.
-
-    The members, their values and their order are those of the aRTF Clothes dataset.
+    The class names a T-shirt is detected by.
     """
 
-    SHOULDER_LEFT = "shoulder_left"
-    NECK_LEFT = "neck_left"
-    NECK_RIGHT = "neck_right"
-    SHOULDER_RIGHT = "shoulder_right"
-    SLEEVE_RIGHT_TOP = "sleeve_right_top"
-    SLEEVE_RIGHT_BOTTOM = "sleeve_right_bottom"
-    ARMPIT_RIGHT = "armpit_right"
-    WAIST_RIGHT = "waist_right"
-    WAIST_LEFT = "waist_left"
-    ARMPIT_LEFT = "armpit_left"
-    SLEEVE_LEFT_BOTTOM = "sleeve_left_bottom"
-    SLEEVE_LEFT_TOP = "sleeve_left_top"
+    T_SHIRT = "t-shirt"
+    """
+    A T-shirt, however it lies or is folded.
+    """
 
-    @property
-    def side(self) -> Side:
-        """
-        The side of the shirt the keypoint lies on.
-        """
-        (side,) = [Side(word) for word in self.value.split("_") if word in tuple(Side)]
-        return side
 
-    def on_side(self, *, side: Side) -> TShirtKeypoint:
-        """
-        :param side: A side of the shirt.
-        :return: This keypoint, or the same point on the other side, whichever lies on
-            the given side.
-        """
-        return self if self.side is side else self.mirrored
+@dataclass(kw_only=True)
+class DetectedTShirtKeypoint:
+    """
+    A keypoint of a T-shirt found in one color image.
+    """
 
-    @property
-    def mirrored(self) -> TShirtKeypoint:
-        """
-        The same point on the other side of the shirt, which a detector confuses with
-        this one when it takes the shirt for its mirror image.
-        """
-        return TShirtKeypoint(
-            "_".join(
-                Side(word).opposite if word in tuple(Side) else word
-                for word in self.value.split("_")
-            )
-        )
+    pixel: Point2D
+    """
+    The color image pixel the keypoint was found at.
+    """
+
+    position: TShirtKeypointPosition
+    """
+    The keypoint, where it lies in the world and how sure the detector is of it.
+    """
+
+
+@dataclass(kw_only=True)
+class TShirtKeypointAnnotation(Annotation):
+    """
+    The keypoints found on a T-shirt in one frame, in the order of
+    :class:`TShirtKeypoint`, leaving out those the detector was not sure enough of.
+    """
+
+    keypoints: list[DetectedTShirtKeypoint] = field(default_factory=list)
+    """
+    The keypoints found, each at most once.
+    """
 
 
 class TShirtFoldState(StrEnum):

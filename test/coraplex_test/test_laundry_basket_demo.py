@@ -82,38 +82,68 @@ def test_only_the_top_t_shirt_is_lifted_out_of_the_basket(laundry_basket_demo):
         )
 
 
-# %% assuming the basket ahead of the robot
+# %% standing in front of the basket
 
 
-@pytest.mark.parametrize("base_yaw", [0.0, 2.0])
-def test_basket_is_assumed_ahead_of_the_robot_facing_it(laundry_basket_demo, base_yaw):
+@pytest.mark.parametrize(
+    "robot_x, robot_y", [(3.5, 2.4), (3.3, 3.4)], ids=["behind", "diagonal"]
+)
+def test_the_robot_stands_between_the_basket_and_where_it_starts_facing_the_basket(
+    laundry_basket_demo, robot_x, robot_y
+):
     """
-    The basket is assumed the configured distance ahead of the robot's base, on the
-    floor, turned so that the robot's standing pose in front of it faces the robot.
+    The standing pose lies the standing distance from the middle of the basket towards
+    the robot's base, turned to face the basket, whichever way the basket is turned.
     """
-    robot_start_pose = HomogeneousTransformationMatrix.from_xyz_rpy(
-        x=3.0, y=2.0, yaw=base_yaw
-    )
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(
-        headless=True, robot_start_pose=robot_start_pose
+        headless=True,
+        robot_start_pose=HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=robot_x, y=robot_y
+        ),
     )
     world = demonstration.build_simulated_world()
-
-    demonstration.place_basket_ahead_of_robot(world=world)
-
-    distance = demonstration.basket_distance_ahead_of_robot
-    expected_basket_pose = HomogeneousTransformationMatrix.from_xyz_rpy(
-        x=3.0 + distance * math.cos(base_yaw),
-        y=2.0 + distance * math.sin(base_yaw),
-        yaw=base_yaw + math.pi,
-    )
     [basket] = world.get_semantic_annotations_by_type(LaundryBasket)
-    assert basket.root.global_transform.to_np() == pytest.approx(
-        demonstration.basket_root_pose.to_np()
+    [robot] = world.get_semantic_annotations_by_type(HSRB)
+    basket_position = basket.root.global_pose
+    base_position = robot.mobile_base.root.global_pose
+    towards_robot_x = float(base_position.x) - float(basket_position.x)
+    towards_robot_y = float(base_position.y) - float(basket_position.y)
+    length = math.hypot(towards_robot_x, towards_robot_y)
+
+    standing_pose = demonstration.standing_pose(basket=basket, robot=robot)
+
+    distance = demonstration.standing_distance
+    assert [
+        float(standing_pose.x),
+        float(standing_pose.y),
+        float(standing_pose.yaw),
+    ] == pytest.approx(
+        [
+            float(basket_position.x) + distance * towards_robot_x / length,
+            float(basket_position.y) + distance * towards_robot_y / length,
+            math.atan2(-towards_robot_y, -towards_robot_x),
+        ]
     )
-    assert demonstration.basket_pose.to_np() == pytest.approx(
-        expected_basket_pose.to_np()
+
+
+# %% the scene of a real run
+
+
+def test_a_real_run_takes_the_basket_from_robokudo_instead_of_the_scene(
+    laundry_basket_demo,
+):
+    """
+    The basket of a real run is the one RoboKudo's doing-laundry engine records, so the
+    scene merged into the controller's world holds none.
+    """
+    demonstration = laundry_basket_demo.LaundryBasketDemonstration(
+        headless=True, executor_type=laundry_basket_demo.RealHSRBPlanExecutor
     )
+
+    scene = demonstration.build_scene()
+
+    assert scene.get_semantic_annotations_by_type(LaundryBasket) == []
+    assert demonstration.is_scene_populated(scene)
 
 
 # %% searching for the basket
@@ -122,15 +152,15 @@ def test_basket_is_assumed_ahead_of_the_robot_facing_it(laundry_basket_demo, bas
 def test_the_basket_is_searched_for_as_often_as_configured(laundry_basket_demo):
     """
     Each attempt resets the search, so the search is called off after one reset fewer
-    than the attempts it is allowed.
+    than the attempts it is allowed, and the run keeps the search to read the basket it
+    found.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(
         headless=True, basket_search_attempts=3
     )
-    world = demonstration.build_simulated_world()
-    [basket] = world.get_semantic_annotations_by_type(LaundryBasket)
 
-    search = demonstration.build_basket_search(basket=basket)
+    search = demonstration.build_basket_search()
 
+    assert search.task is demonstration.basket_search
     assert search.stop_retry_monitor.node is search.task
     assert search.stop_retry_monitor.target == demonstration.basket_search_attempts - 1

@@ -81,6 +81,7 @@ from semantic_digital_twin.world_description.cloth import (
     ClothSheet,
     Cotton,
     Fabric,
+    TShirtKeypointPosition,
 )
 from semantic_digital_twin.world_description.connections import (
     FixedConnection,
@@ -1526,11 +1527,13 @@ class Pen(IsGraspable):
     A pen.
     """
 
+
 @dataclass(eq=False)
 class DishwasherTab(IsGraspable):
     """
     A Dishwashertab.
     """
+
 
 @dataclass(eq=False)
 class ShapeSortingPiece(IsGraspable):
@@ -2003,6 +2006,14 @@ class TShirt(IsNonRigid, IsPerceivable):
     flat or has not looked.
     """
 
+    keypoint_grasp_points: list[TShirtKeypointPosition] = field(
+        default_factory=list, hash=False, kw_only=True
+    )
+    """
+    The keypoints perception last found on the T-shirt, each a point to take it by;
+    empty if perception has not looked or found none.
+    """
+
     @synchronized_attribute_modification
     def update_grasp_points(self, grasp_points: ClothGraspPoints | None) -> None:
         """
@@ -2020,6 +2031,17 @@ class TShirt(IsNonRigid, IsPerceivable):
         :param fold: The fold, or ``None`` if the T-shirt lies flat.
         """
         self.fold = fold
+
+    @synchronized_attribute_modification
+    def update_keypoint_grasp_points(
+        self, *, keypoint_grasp_points: list[TShirtKeypointPosition]
+    ) -> None:
+        """
+        Record the keypoints perception last found on the T-shirt as its grasp points.
+
+        :param keypoint_grasp_points: The keypoints found, at most one per keypoint.
+        """
+        self.keypoint_grasp_points = keypoint_grasp_points
 
     @synchronized_attribute_modification
     def add_cloth_sheet(
