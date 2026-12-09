@@ -20,7 +20,9 @@ from robokudo.identifier import BBIdentifier
 
 def raise_to_blackboard(exception: Exception | None) -> None:
     """
-    Store exception in blackboard.
+    Store exception in blackboard, and record it with the
+    :class:`~robokudo.failure_report.reporter.FailureReporter` on the blackboard, if
+    there is one.
 
     :param exception: Exception to store or None to clear
 
@@ -34,7 +36,12 @@ def raise_to_blackboard(exception: Exception | None) -> None:
         except Exception as e:
             raise_to_blackboard(e)
     """
-    Blackboard().set(BBIdentifier.BLACKBOARD_EXCEPTION_NAME, exception)
+    blackboard = Blackboard()
+    if exception is not None and blackboard.exists(BBIdentifier.FAILURE_REPORTER):
+        blackboard.get(BBIdentifier.FAILURE_REPORTER).record_failure(
+            exception=exception
+        )
+    blackboard.set(BBIdentifier.BLACKBOARD_EXCEPTION_NAME, exception)
 
 
 def has_blackboard_exception() -> bool:

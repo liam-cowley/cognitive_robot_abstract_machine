@@ -112,6 +112,16 @@ def main() -> None:
         help="Seconds the process serving a shared world may take to send it.",
     )
     parser.add_argument(
+        "_failure_reports",
+        action="store_true",
+        help=(
+            "If set, keeps the recent camera frames, log lines and failures, and writes "
+            "a failure report to send to the developers the first time each failure "
+            "happens."
+        ),
+    )
+    parser.set_defaults(failure_reports=False)
+    parser.add_argument(
         "_debugmode",
         action="store_true",
         help="If set, the rcply root logger will be set to DEBUG log level which will yield many ROS-related debug messages.",
@@ -189,6 +199,7 @@ def main() -> None:
         world_discovery_timeout=timedelta(seconds=args.world_discovery_timeout),
         world_fetch_timeout=timedelta(seconds=args.world_fetch_timeout),
         publishes_own_world=True,
+        reports_failures=args.failure_reports,
     )
 
     # 9. Build the Behavior Tree of the loaded AE

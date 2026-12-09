@@ -42,6 +42,7 @@ from robokudo.exceptions import (
     EngineRootIsNotAPipelineError,
     RoboKudoAlreadyRunningError,
 )
+from robokudo.failure_report.reporter import FailureReporter
 from robokudo.garden import grow_tree
 from robokudo.identifier import BBIdentifier
 from robokudo.pipeline import Pipeline
@@ -94,6 +95,12 @@ class RoboKudo:
     A shared world is published by the process serving it.
     """
 
+    reports_failures: bool = False
+    """
+    Whether to keep what led up to failures and write a failure report the first time
+    each failure happens.
+    """
+
     world: World = field(init=False)
     """
     The world perception perceives into: the shared world, or an empty world of its own
@@ -121,6 +128,12 @@ class RoboKudo:
     """
     The pipeline at the root of the tree of :attr:`analysis_engine`; None until
     :meth:`start`.
+    """
+
+    failure_reporter: FailureReporter | None = field(init=False, default=None)
+    """
+    Keeps what led up to failures and writes failure reports from :meth:`start` on, if
+    :attr:`reports_failures`; None otherwise.
     """
 
     executor: SingleThreadedExecutor = field(init=False)
@@ -205,13 +218,19 @@ class RoboKudo:
             visualizer_types=visualizer_types,
         )
         setup_with_descendants_on_behavior(self.tree.root)
+        if self.reports_failures:
+            self.failure_reporter = FailureReporter(
+                analysis_engine_name=self.analysis_engine.name(), tree=engine_tree
+            )
+            blackboard.set(BBIdentifier.FAILURE_REPORTER, self.failure_reporter)
 
     def run(self, *, tick_rate: float = 5.0) -> None:
         """
         Tick the behaviour tree until its first top-level child fails or the ROS context
         of :attr:`node` shuts down, as it does on SIGINT and SIGTERM.
 
-        An exception raised while ticking is logged and ticking goes on.
+        An exception raised while ticking is logged, recorded by
+        :attr:`failure_reporter` if there is one, and ticking goes on.
 
         :param tick_rate: How often to tick per second.
         """
@@ -235,6 +254,8 @@ class RoboKudo:
                 start = timer()
                 self.tick_tree()
                 logger.debug(f"Tick took {timer() - start:.4f} seconds")
+                if self.failure_reporter is not None:
+                    self.failure_reporter.remember_frames()
                 if (
                     self.tree.root.children
                     and self.tree.root.children[0].status == Status.FAILURE
@@ -244,6 +265,8 @@ class RoboKudo:
             except Exception as exception:
                 logger.error(f"Exception: {exception}")
                 logger.error("Traceback:\n" + traceback.format_exc())
+                if self.failure_reporter is not None:
+                    self.failure_reporter.record_failure(exception=exception)
 
     def tick_tree(self) -> None:
         """
@@ -281,9 +304,14 @@ class RoboKudo:
 
     def close(self) -> None:
         """
-        Stop sharing and publishing the world and serving :attr:`node`, and make room
-        for another RoboKudo in this process.
+        Stop sharing and publishing the world, reporting failures and serving
+        :attr:`node`, and make room for another RoboKudo in this process.
         """
+        blackboard = Blackboard()
+        if self.failure_reporter is not None:
+            self.failure_reporter.close()
+            blackboard.unset(BBIdentifier.FAILURE_REPORTER)
+            self.failure_reporter = None
         if self.world_publisher is not None:
             self.world_publisher.stop()
             self.world_publisher.tf_publisher.stop()
@@ -293,7 +321,6 @@ class RoboKudo:
             self.synchronizer = None
         self.executor.shutdown()
         self.executor_thread.join()
-        blackboard = Blackboard()
         if (
             blackboard.exists(BBIdentifier.ROBOKUDO)
             and blackboard.get(BBIdentifier.ROBOKUDO) is self

@@ -1,0 +1,464 @@
+"""
+Tests of the failure reports of :mod:`robokudo.failure_report`.
+"""
+
+from __future__ import annotations
+
+# %% Imports
+import json
+import logging
+import zipfile
+from collections.abc import Iterator
+from dataclasses import dataclass
+from inspect import currentframe
+from pathlib import Path
+from threading import Thread
+
+import numpy as np
+import pytest
+from py_trees.behaviour import Behaviour
+from py_trees.blackboard import Blackboard
+from py_trees.common import Status
+from rclpy.node import Node
+from robokudo_msgs.action import Query
+from rosidl_runtime_py import message_to_yaml
+from semantic_digital_twin.world import World
+
+from krrood.adapters.json_serializer import from_json
+from krrood.exceptions import DataclassException
+from robokudo.cas import CAS, CASViews
+from robokudo.descriptors.camera_configs.config_filereader_playback import (
+    FileReaderCameraConfig,
+)
+from robokudo.failure_report.failure_record import FailureOrigin, FailureRecord
+from robokudo.failure_report.recent_history import RecentFrames, RecentLogLines
+from robokudo.failure_report.report import FailureReport, FailureReportEntry
+from robokudo.failure_report.reporter import FailureReporter
+from robokudo.failure_report.run_environment import RunEnvironment
+from robokudo.identifier import BBIdentifier
+from robokudo.io.file_reader_interface import RGBDFileReaderInterface
+from robokudo.pipeline import Pipeline
+from robokudo.types.cv import ColorToDepthRatio
+from robokudo.utils.error_handling import raise_to_blackboard
+
+from ._perception_process import EngineRunningABehaviour, robokudo_of_its_own
+from ._perception_world import wait_until
+
+# %% Failing behaviours
+
+
+@dataclass(kw_only=True)
+class PerceptionFailedOnPurpose(DataclassException):
+    """
+    The failure the behaviours of these tests raise.
+    """
+
+    def error_message(self) -> str:
+        return "Perception failed on purpose."
+
+    def suggest_correction(self) -> str:
+        return "Nothing to correct; the test raised it."
+
+
+class RaisesHoldingAValue(Behaviour):
+    """
+    Raises while its update holds :attr:`held_value` in a variable.
+    """
+
+    def __init__(self, *, held_value: str = "a value only this frame holds") -> None:
+        super().__init__(name="RaisesHoldingAValue")
+        self.held_value = held_value
+        self.raising_line: int | None = None
+
+    def update(self) -> Status:
+        held_value = self.held_value
+        self.raising_line = currentframe().f_lineno + 1
+        raise PerceptionFailedOnPurpose()
+
+
+class RaisesOnceThenFails(Behaviour):
+    """
+    Raises on its first update and fails on every later one.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(name="RaisesOnceThenFails")
+        self.has_raised = False
+
+    def update(self) -> Status:
+        if self.has_raised:
+            return Status.FAILURE
+        self.has_raised = True
+        raise PerceptionFailedOnPurpose()
+
+
+def raised_failure(behaviour: RaisesHoldingAValue) -> PerceptionFailedOnPurpose:
+    """
+    :return: The exception the update of ``behaviour`` raised.
+    """
+    with pytest.raises(PerceptionFailedOnPurpose) as raised:
+        behaviour.update()
+    return raised.value
+
+
+# %% Fixtures
+
+
+@pytest.fixture
+def recorded_frames(cup_on_counter_directory: Path) -> list[CAS]:
+    """
+    The recorded cup-on-counter frames, each read into a CAS of its own.
+    """
+    reader = RGBDFileReaderInterface(
+        camera_config=FileReaderCameraConfig(
+            target_dir=str(cup_on_counter_directory),
+            loop=False,
+            color_to_depth_ratio=ColorToDepthRatio(),
+        )
+    )
+    frames = []
+    while reader.has_new_data():
+        cas = CAS()
+        reader.set_data(cas=cas, world=World())
+        frames.append(cas)
+    return frames
+
+
+@pytest.fixture
+def reporter(tmp_path: Path) -> Iterator[FailureReporter]:
+    """
+    A failure reporter of an empty pipeline, reporting into a temporary directory.
+    """
+    reporter = FailureReporter(
+        analysis_engine_name="FailureReportTest",
+        tree=Pipeline("Perception"),
+        report_directory=tmp_path / "reports",
+    )
+    yield reporter
+    reporter.close()
+
+
+@pytest.fixture
+def environment() -> RunEnvironment:
+    """
+    The environment of an analysis engine with an empty pipeline.
+    """
+    return RunEnvironment.from_analysis_engine(
+        analysis_engine_name="FailureReportTest", tree=Pipeline("Perception")
+    )
+
+
+def extracted_report(*, archive_path: Path, directory: Path) -> Path:
+    """
+    :return: ``directory``, holding the extracted report ``archive_path``.
+    """
+    with zipfile.ZipFile(archive_path) as archive:
+        archive.extractall(directory)
+    return directory
+
+
+# %% Failure records
+
+
+def test_record_names_the_failing_behaviour_and_where_it_raised() -> None:
+    behaviour = RaisesHoldingAValue()
+
+    record = FailureRecord.from_exception(exception=raised_failure(behaviour))
+
+    assert record.failing_behaviour == behaviour.name
+    assert record.origin == FailureOrigin(
+        exception_type=(
+            f"{PerceptionFailedOnPurpose.__module__}."
+            f"{PerceptionFailedOnPurpose.__qualname__}"
+        ),
+        file_name=__file__,
+        line_number=behaviour.raising_line,
+    )
+
+
+def test_record_lists_the_variables_of_the_failing_frame() -> None:
+    behaviour = RaisesHoldingAValue()
+
+    record = FailureRecord.from_exception(exception=raised_failure(behaviour))
+
+    assert repr(behaviour.held_value) in record.traceback_with_variables
+
+
+def test_record_shortens_long_variables() -> None:
+    behaviour = RaisesHoldingAValue(held_value="x" * 50)
+
+    record = FailureRecord.from_exception(
+        exception=raised_failure(behaviour), maximum_variable_length=10
+    )
+
+    assert repr(behaviour.held_value)[:10] in record.traceback_with_variables
+    assert repr(behaviour.held_value) not in record.traceback_with_variables
+
+
+def test_record_of_an_exception_never_raised_has_no_location() -> None:
+    record = FailureRecord.from_exception(exception=PerceptionFailedOnPurpose())
+
+    assert record.origin.file_name is None
+    assert record.origin.line_number is None
+    assert record.failing_behaviour is None
+
+
+# %% Recent history
+
+
+def test_recent_log_lines_keep_only_the_newest() -> None:
+    log_lines = RecentLogLines(capacity=2, line_format="%(message)s")
+    logger = logging.getLogger("test_recent_log_lines_keep_only_the_newest")
+    logger.addHandler(log_lines)
+
+    for message in ("first", "second", "third"):
+        logger.warning(message)
+    logger.removeHandler(log_lines)
+
+    assert list(log_lines.lines) == ["second", "third"]
+
+
+def test_recent_frames_keep_only_the_newest(recorded_frames: list[CAS]) -> None:
+    recent_frames = RecentFrames(capacity=1)
+
+    for frame in recorded_frames:
+        recent_frames.remember_frame(cas=frame)
+
+    assert [frame.timestamp for frame in recent_frames.frames] == [
+        recorded_frames[-1].timestamp
+    ]
+
+
+def test_recent_frames_keep_a_frame_once(recorded_frames: list[CAS]) -> None:
+    recent_frames = RecentFrames()
+
+    recent_frames.remember_frame(cas=recorded_frames[0])
+    recent_frames.remember_frame(cas=recorded_frames[0])
+
+    assert len(recent_frames.frames) == 1
+
+
+def test_recent_frames_skip_a_cas_without_a_complete_frame() -> None:
+    recent_frames = RecentFrames()
+
+    recent_frames.remember_frame(cas=CAS())
+
+    assert len(recent_frames.frames) == 0
+
+
+def test_kept_frame_keeps_the_images_as_read(recorded_frames: list[CAS]) -> None:
+    recent_frames = RecentFrames()
+    read_frame = recorded_frames[0]
+    color_image_as_read = read_frame.color_image.copy()
+
+    recent_frames.remember_frame(cas=read_frame)
+    read_frame.color_image[:] = 0
+
+    assert np.array_equal(recent_frames.frames[0].color_image, color_image_as_read)
+
+
+# %% Reports
+
+
+def test_report_manifest_holds_the_environment(
+    environment: RunEnvironment, tmp_path: Path
+) -> None:
+    archive_path = tmp_path / "report.zip"
+
+    FailureReport(
+        environment=environment, failures=[], log_lines=[], frames=[]
+    ).write_archive(archive_path=archive_path)
+
+    report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
+    manifest = json.loads((report / FailureReportEntry.MANIFEST).read_text())
+    assert from_json(manifest) == environment
+
+
+def test_report_holds_the_failures_and_log_lines(
+    environment: RunEnvironment, tmp_path: Path
+) -> None:
+    failures = [
+        FailureRecord.from_exception(exception=raised_failure(RaisesHoldingAValue()))
+    ]
+    log_lines = ["first line", "second line"]
+    archive_path = tmp_path / "report.zip"
+
+    FailureReport(
+        environment=environment, failures=failures, log_lines=log_lines, frames=[]
+    ).write_archive(archive_path=archive_path)
+
+    report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
+    assert (report / FailureReportEntry.FAILURES).read_text() == failures[0].to_text()
+    assert (report / FailureReportEntry.LOG).read_text() == "\n".join(log_lines)
+
+
+def test_report_frames_play_back(
+    environment: RunEnvironment, recorded_frames: list[CAS], tmp_path: Path
+) -> None:
+    archive_path = tmp_path / "report.zip"
+
+    FailureReport(
+        environment=environment, failures=[], log_lines=[], frames=recorded_frames
+    ).write_archive(archive_path=archive_path)
+
+    report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
+    reader = RGBDFileReaderInterface(
+        camera_config=FileReaderCameraConfig(
+            target_dir=str(report / FailureReportEntry.FRAMES),
+            loop=False,
+            color_to_depth_ratio=ColorToDepthRatio(),
+        )
+    )
+    assert reader.frame_timestamps == [
+        str(frame.timestamp) for frame in recorded_frames
+    ]
+    for frame in recorded_frames:
+        assert np.array_equal(
+            reader.loaded_data[str(frame.timestamp)][CASViews.DEPTH_IMAGE],
+            frame.depth_image,
+        )
+
+
+def test_report_holds_the_query_of_the_newest_frame(
+    environment: RunEnvironment, recorded_frames: list[CAS], tmp_path: Path
+) -> None:
+    for number, frame in enumerate(recorded_frames):
+        frame.query = Query.Goal(query=f"query {number}")
+    archive_path = tmp_path / "report.zip"
+
+    FailureReport(
+        environment=environment, failures=[], log_lines=[], frames=recorded_frames
+    ).write_archive(archive_path=archive_path)
+
+    report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
+    assert (report / FailureReportEntry.QUERY).read_text() == message_to_yaml(
+        recorded_frames[-1].query
+    )
+
+
+def test_report_without_a_query_has_no_query_entry(
+    environment: RunEnvironment, recorded_frames: list[CAS], tmp_path: Path
+) -> None:
+    archive_path = tmp_path / "report.zip"
+
+    FailureReport(
+        environment=environment, failures=[], log_lines=[], frames=recorded_frames
+    ).write_archive(archive_path=archive_path)
+
+    report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
+    assert not (report / FailureReportEntry.QUERY).exists()
+
+
+# %% Reporter
+
+
+def test_first_failure_of_an_origin_writes_a_report(
+    reporter: FailureReporter,
+) -> None:
+    archive_path = reporter.record_failure(
+        exception=raised_failure(RaisesHoldingAValue())
+    )
+
+    assert list(reporter.report_directory.iterdir()) == [archive_path]
+
+
+def test_failure_from_a_reported_origin_writes_no_report(
+    reporter: FailureReporter,
+) -> None:
+    behaviour = RaisesHoldingAValue()
+    reporter.record_failure(exception=raised_failure(behaviour))
+
+    archive_path = reporter.record_failure(exception=raised_failure(behaviour))
+
+    assert archive_path is None
+    assert len(reporter.recent_failures) == 2
+
+
+def test_reporter_keeps_the_frame_the_failure_happened_on(
+    reporter: FailureReporter, recorded_frames: list[CAS]
+) -> None:
+    reporter.tree.cas = recorded_frames[0]
+
+    reporter.record_failure(exception=raised_failure(RaisesHoldingAValue()))
+
+    assert [frame.timestamp for frame in reporter.recent_frames.frames] == [
+        recorded_frames[0].timestamp
+    ]
+
+
+def test_reporter_keeps_log_lines_until_closed(reporter: FailureReporter) -> None:
+    logger = logging.getLogger("test_reporter_keeps_log_lines_until_closed")
+
+    logger.warning("while open")
+    reporter.close()
+    logger.warning("after closing")
+
+    assert [line for line in reporter.recent_log_lines.lines if "while open" in line]
+    assert not [
+        line for line in reporter.recent_log_lines.lines if "after closing" in line
+    ]
+
+
+def test_exception_raised_to_the_blackboard_is_recorded(
+    reporter: FailureReporter,
+) -> None:
+    Blackboard().set(BBIdentifier.FAILURE_REPORTER, reporter)
+    exception = raised_failure(RaisesHoldingAValue())
+
+    raise_to_blackboard(exception)
+
+    assert reporter.recent_failures[-1].origin == (
+        FailureRecord.from_exception(exception=exception).origin
+    )
+
+
+# %% Reporting from RoboKudo
+
+
+def test_robokudo_reporting_failures_has_its_reporter_on_the_blackboard_until_closed(
+    node: Node,
+) -> None:
+    robokudo = robokudo_of_its_own(node, EngineRunningABehaviour())
+    robokudo.reports_failures = True
+    robokudo.start(include_gui=False)
+    reporter_while_running = Blackboard().get(BBIdentifier.FAILURE_REPORTER)
+
+    robokudo.close()
+
+    assert isinstance(reporter_while_running, FailureReporter)
+    assert not Blackboard().exists(BBIdentifier.FAILURE_REPORTER)
+
+
+def test_robokudo_reports_an_exception_raised_while_ticking(
+    node: Node, tmp_path: Path
+) -> None:
+    behaviour = RaisesOnceThenFails()
+    robokudo = robokudo_of_its_own(node, EngineRunningABehaviour(behaviour=behaviour))
+    robokudo.reports_failures = True
+    robokudo.start(include_gui=False)
+    robokudo.failure_reporter.report_directory = tmp_path
+    running = Thread(target=robokudo.run, daemon=True)
+
+    running.start()
+    wait_until(lambda: not running.is_alive())
+    failures = list(robokudo.failure_reporter.recent_failures)
+    robokudo.close()
+
+    assert [failure.failing_behaviour for failure in failures] == [behaviour.name]
+    assert len(list(tmp_path.glob("*.zip"))) == 1
+
+
+def test_closing_a_robokudo_that_never_started_keeps_the_running_reporter(
+    node: Node,
+) -> None:
+    running = robokudo_of_its_own(node, EngineRunningABehaviour())
+    running.reports_failures = True
+    running.start(include_gui=False)
+    running_reporter = running.failure_reporter
+    never_started = robokudo_of_its_own(node, EngineRunningABehaviour())
+
+    never_started.close()
+    reporter_after_closing = Blackboard().get(BBIdentifier.FAILURE_REPORTER)
+    running.close()
+
+    assert reporter_after_closing is running_reporter

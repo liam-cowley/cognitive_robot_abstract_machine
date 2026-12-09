@@ -1,0 +1,118 @@
+"""
+A failure report: one zip archive holding everything needed to understand a failure of
+an analysis engine on another machine.
+"""
+
+from __future__ import annotations
+
+# %% Imports
+import json
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from rosidl_runtime_py import message_to_yaml
+
+from krrood.adapters.json_serializer import to_json
+from krrood.patterns.path_enumeration import PathEnumeration
+from robokudo.cas import CAS
+from robokudo.failure_report.failure_record import FailureRecord
+from robokudo.failure_report.run_environment import RunEnvironment
+from robokudo.io.frame_files import FrameFileWriter
+
+# %% Archive layout
+
+
+class FailureReportEntry(PathEnumeration):
+    """
+    The entries of a failure report archive, by their path inside it.
+    """
+
+    MANIFEST = Path("manifest.json")
+    """
+    The :class:`~robokudo.failure_report.run_environment.RunEnvironment`.
+    """
+
+    FAILURES = Path("failures.txt")
+    """
+    The recent failures, oldest first, each with the variables of its stack.
+    """
+
+    LOG = Path("log.txt")
+    """
+    The recent log lines, oldest first.
+    """
+
+    FRAMES = Path("frames")
+    """
+    The recent camera frames, as files
+    :class:`~robokudo.io.file_reader_interface.RGBDFileReaderInterface` plays back.
+    """
+
+    QUERY = Path("query.yaml")
+    """
+    The query of the newest frame that has one; absent if none has.
+    """
+
+
+# %% Report
+
+
+@dataclass(kw_only=True)
+class FailureReport:
+    """
+    What a running analysis engine knew about its recent failures.
+    """
+
+    environment: RunEnvironment
+    """
+    The code, configuration and machine the analysis engine ran with.
+    """
+
+    failures: list[FailureRecord]
+    """
+    The recent failures, oldest first.
+    """
+
+    log_lines: list[str]
+    """
+    The recent log lines, oldest first.
+    """
+
+    frames: list[CAS]
+    """
+    The recent camera frames, oldest first.
+    """
+
+    def write_archive(self, *, archive_path: Path) -> None:
+        """
+        Write the report as the zip archive ``archive_path``, laid out as
+        :class:`FailureReportEntry` lists.
+
+        :param archive_path: The path of the archive, ending in ``.zip``.
+        """
+        with TemporaryDirectory() as directory_name:
+            directory = Path(directory_name)
+            (directory / FailureReportEntry.MANIFEST).write_text(
+                json.dumps(to_json(self.environment), indent=2)
+            )
+            (directory / FailureReportEntry.FAILURES).write_text(
+                "\n".join(failure.to_text() for failure in self.failures)
+            )
+            (directory / FailureReportEntry.LOG).write_text("\n".join(self.log_lines))
+            frame_directory = directory / FailureReportEntry.FRAMES
+            frame_directory.mkdir()
+            frame_writer = FrameFileWriter(target_directory=frame_directory)
+            for frame in self.frames:
+                frame_writer.write_frame(cas=frame)
+            queries = [frame.query for frame in self.frames if frame.query is not None]
+            if queries:
+                (directory / FailureReportEntry.QUERY).write_text(
+                    message_to_yaml(queries[-1])
+                )
+            shutil.make_archive(
+                base_name=str(archive_path.with_suffix("")),
+                format="zip",
+                root_dir=directory,
+            )
