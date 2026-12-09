@@ -117,7 +117,8 @@ def main() -> None:
         help=(
             "If set, keeps the recent camera frames, log lines and failures, and writes "
             "a failure report to send to the developers the first time each failure "
-            "happens."
+            "happens, when the key r is pressed in a pipeline window, and when the "
+            "service ~/create_failure_report is called."
         ),
     )
     parser.set_defaults(failure_reports=False)

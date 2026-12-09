@@ -43,6 +43,7 @@ from robokudo.exceptions import (
     RoboKudoAlreadyRunningError,
 )
 from robokudo.failure_report.reporter import FailureReporter
+from robokudo.failure_report.service import FailureReportService
 from robokudo.garden import grow_tree
 from robokudo.identifier import BBIdentifier
 from robokudo.pipeline import Pipeline
@@ -98,7 +99,7 @@ class RoboKudo:
     reports_failures: bool = False
     """
     Whether to keep what led up to failures and write a failure report the first time
-    each failure happens.
+    each failure happens and whenever one is requested.
     """
 
     world: World = field(init=False)
@@ -134,6 +135,14 @@ class RoboKudo:
     """
     Keeps what led up to failures and writes failure reports from :meth:`start` on, if
     :attr:`reports_failures`; None otherwise.
+    """
+
+    failure_report_service: FailureReportService | None = field(
+        init=False, default=None
+    )
+    """
+    Writes a report with :attr:`failure_reporter` whenever one is requested, from
+    :meth:`start` on, if :attr:`reports_failures`; None otherwise.
     """
 
     executor: SingleThreadedExecutor = field(init=False)
@@ -223,6 +232,9 @@ class RoboKudo:
                 analysis_engine_name=self.analysis_engine.name(), tree=engine_tree
             )
             blackboard.set(BBIdentifier.FAILURE_REPORTER, self.failure_reporter)
+            self.failure_report_service = FailureReportService(
+                node=self.node, reporter=self.failure_reporter
+            )
 
     def run(self, *, tick_rate: float = 5.0) -> None:
         """
@@ -308,6 +320,9 @@ class RoboKudo:
         :attr:`node`, and make room for another RoboKudo in this process.
         """
         blackboard = Blackboard()
+        if self.failure_report_service is not None:
+            self.failure_report_service.close()
+            self.failure_report_service = None
         if self.failure_reporter is not None:
             self.failure_reporter.close()
             blackboard.unset(BBIdentifier.FAILURE_REPORTER)

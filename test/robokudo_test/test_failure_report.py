@@ -19,13 +19,16 @@ import pytest
 from py_trees.behaviour import Behaviour
 from py_trees.blackboard import Blackboard
 from py_trees.common import Status
+from rclpy.client import Client
 from rclpy.node import Node
+from std_srvs.srv import Trigger
 from robokudo_msgs.action import Query
 from rosidl_runtime_py import message_to_yaml
 from semantic_digital_twin.world import World
 
 from krrood.adapters.json_serializer import from_json
 from krrood.exceptions import DataclassException
+from robokudo.annotators.testing import SlowAnnotator
 from robokudo.cas import CAS, CASViews
 from robokudo.descriptors.camera_configs.config_filereader_playback import (
     FileReaderCameraConfig,
@@ -40,6 +43,8 @@ from robokudo.io.file_reader_interface import RGBDFileReaderInterface
 from robokudo.pipeline import Pipeline
 from robokudo.types.cv import ColorToDepthRatio
 from robokudo.utils.error_handling import raise_to_blackboard
+from robokudo.vis.cv_visualizer import CVKey, CVVisualizer
+from robokudo.vis.visualizer import Visualizer
 
 from ._perception_process import EngineRunningABehaviour, robokudo_of_its_own
 from ._perception_world import wait_until
@@ -462,3 +467,76 @@ def test_closing_a_robokudo_that_never_started_keeps_the_running_reporter(
     running.close()
 
     assert reporter_after_closing is running_reporter
+
+
+# %% Reports on request
+
+
+def failure_report_client(*, robokudo_node: Node, client_node: Node) -> Client:
+    """
+    :return: A client of the failure report service of the RoboKudo serving
+        ``robokudo_node``.
+    """
+    return client_node.create_client(
+        Trigger, f"{robokudo_node.get_fully_qualified_name()}/create_failure_report"
+    )
+
+
+def test_robokudo_reporting_failures_writes_a_report_on_request(
+    node: Node, other_process_node: Node, tmp_path: Path
+) -> None:
+    robokudo = robokudo_of_its_own(node, EngineRunningABehaviour())
+    robokudo.reports_failures = True
+    robokudo.start(include_gui=False)
+    robokudo.failure_reporter.report_directory = tmp_path
+    client = failure_report_client(robokudo_node=node, client_node=other_process_node)
+    assert client.wait_for_service(timeout_sec=5.0)
+
+    response = client.call_async(Trigger.Request())
+    wait_until(response.done)
+    robokudo.close()
+
+    assert response.result().success
+    assert list(tmp_path.iterdir()) == [Path(response.result().message)]
+
+
+def test_closed_robokudo_no_longer_writes_reports_on_request(
+    node: Node, other_process_node: Node
+) -> None:
+    robokudo = robokudo_of_its_own(node, EngineRunningABehaviour())
+    robokudo.reports_failures = True
+    robokudo.start(include_gui=False)
+    robokudo.close()
+    client = failure_report_client(robokudo_node=node, client_node=other_process_node)
+
+    assert not client.wait_for_service(timeout_sec=1.0)
+
+
+def test_robokudo_not_reporting_failures_serves_no_report_service(
+    node: Node, other_process_node: Node
+) -> None:
+    robokudo = robokudo_of_its_own(node, EngineRunningABehaviour())
+    robokudo.start(include_gui=False)
+    client = failure_report_client(robokudo_node=node, client_node=other_process_node)
+
+    is_served = client.wait_for_service(timeout_sec=1.0)
+    robokudo.close()
+
+    assert not is_served
+
+
+def test_report_key_in_a_pipeline_window_writes_a_report(
+    reporter: FailureReporter,
+) -> None:
+    Visualizer.clear_visualizer_instances()
+    Blackboard().set(BBIdentifier.FAILURE_REPORTER, reporter)
+    pipeline = Pipeline("Perception")
+    pipeline.add_child(SlowAnnotator())
+    visualizer = CVVisualizer.new_visualizer_instance(
+        pipeline=pipeline, shared_visualizer_state=Visualizer.SharedState()
+    )
+
+    keeps_running = visualizer.handle_keycallback(key=CVKey.R)
+
+    assert keeps_running
+    assert len(list(reporter.report_directory.iterdir())) == 1
