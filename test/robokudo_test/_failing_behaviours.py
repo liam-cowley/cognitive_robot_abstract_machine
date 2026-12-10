@@ -1,0 +1,95 @@
+"""
+Behaviours that fail on purpose, for tests of how RoboKudo reports failures.
+
+.. note::
+    They live outside the test modules because pytest loads a test module with a
+    loader that reaches the whole test session, which a dump of a failing stack would
+    otherwise take along with the module's globals.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from inspect import currentframe
+
+import pytest
+from py_trees.behaviour import Behaviour
+from py_trees.common import Status
+
+from krrood.exceptions import DataclassException
+from robokudo.utils.error_handling import catch_and_raise_to_blackboard
+
+# %% failures
+
+
+@dataclass(kw_only=True)
+class PerceptionFailedOnPurpose(DataclassException):
+    """
+    The failure the behaviours of these tests raise.
+    """
+
+    def error_message(self) -> str:
+        return "Perception failed on purpose."
+
+    def suggest_correction(self) -> str:
+        return "Nothing to correct; the test raised it."
+
+
+# %% failing behaviours
+
+
+class RaisesHoldingAValue(Behaviour):
+    """
+    Raises while its update holds :attr:`held_value` in a variable.
+    """
+
+    def __init__(self, *, held_value: str = "a value only this frame holds") -> None:
+        super().__init__(name="RaisesHoldingAValue")
+        self.held_value = held_value
+        self.raising_line: int | None = None
+
+    def update(self) -> Status:
+        held_value = self.held_value
+        self.raising_line = currentframe().f_lineno + 1
+        raise PerceptionFailedOnPurpose()
+
+
+class RaisesToTheBlackboard(Behaviour):
+    """
+    Raises while its update holds :attr:`held_value` in a variable, and puts the
+    exception on the blackboard as annotators do.
+    """
+
+    def __init__(self, *, held_value: str = "a value only this frame holds") -> None:
+        super().__init__(name="RaisesToTheBlackboard")
+        self.held_value = held_value
+
+    @catch_and_raise_to_blackboard
+    def update(self) -> Status:
+        held_value = self.held_value
+        raise PerceptionFailedOnPurpose()
+
+
+class RaisesOnceThenFails(Behaviour):
+    """
+    Raises on its first update and fails on every later one.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(name="RaisesOnceThenFails")
+        self.has_raised = False
+
+    def update(self) -> Status:
+        if self.has_raised:
+            return Status.FAILURE
+        self.has_raised = True
+        raise PerceptionFailedOnPurpose()
+
+
+def raised_failure(behaviour: RaisesHoldingAValue) -> PerceptionFailedOnPurpose:
+    """
+    :return: The exception the update of ``behaviour`` raised.
+    """
+    with pytest.raises(PerceptionFailedOnPurpose) as raised:
+        behaviour.update()
+    return raised.value

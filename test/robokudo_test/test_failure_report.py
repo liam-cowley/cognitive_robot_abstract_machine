@@ -5,20 +5,18 @@ Tests of the failure reports of :mod:`robokudo.failure_report`.
 from __future__ import annotations
 
 # %% Imports
+import inspect
 import json
 import logging
 import zipfile
 from collections.abc import Iterator
-from dataclasses import dataclass
-from inspect import currentframe
 from pathlib import Path
 from threading import Thread
 
 import numpy as np
+import pydumpling
 import pytest
-from py_trees.behaviour import Behaviour
 from py_trees.blackboard import Blackboard
-from py_trees.common import Status
 from rclpy.client import Client
 from rclpy.node import Node
 from std_srvs.srv import Trigger
@@ -27,7 +25,6 @@ from rosidl_runtime_py import message_to_yaml
 from semantic_digital_twin.world import World
 
 from krrood.adapters.json_serializer import from_json
-from krrood.exceptions import DataclassException
 from robokudo.annotators.testing import SlowAnnotator
 from robokudo.cas import CAS, CASViews
 from robokudo.descriptors.camera_configs.config_filereader_playback import (
@@ -42,69 +39,22 @@ from robokudo.identifier import BBIdentifier
 from robokudo.io.file_reader_interface import RGBDFileReaderInterface
 from robokudo.pipeline import Pipeline
 from robokudo.types.cv import ColorToDepthRatio
-from robokudo.utils.error_handling import raise_to_blackboard
+from robokudo.utils.error_handling import (
+    clear_blackboard_exception,
+    raise_to_blackboard,
+)
 from robokudo.vis.cv_visualizer import CVKey, CVVisualizer
 from robokudo.vis.visualizer import Visualizer
 
+from ._failing_behaviours import (
+    PerceptionFailedOnPurpose,
+    RaisesHoldingAValue,
+    RaisesOnceThenFails,
+    RaisesToTheBlackboard,
+    raised_failure,
+)
 from ._perception_process import EngineRunningABehaviour, robokudo_of_its_own
 from ._perception_world import wait_until
-
-# %% Failing behaviours
-
-
-@dataclass(kw_only=True)
-class PerceptionFailedOnPurpose(DataclassException):
-    """
-    The failure the behaviours of these tests raise.
-    """
-
-    def error_message(self) -> str:
-        return "Perception failed on purpose."
-
-    def suggest_correction(self) -> str:
-        return "Nothing to correct; the test raised it."
-
-
-class RaisesHoldingAValue(Behaviour):
-    """
-    Raises while its update holds :attr:`held_value` in a variable.
-    """
-
-    def __init__(self, *, held_value: str = "a value only this frame holds") -> None:
-        super().__init__(name="RaisesHoldingAValue")
-        self.held_value = held_value
-        self.raising_line: int | None = None
-
-    def update(self) -> Status:
-        held_value = self.held_value
-        self.raising_line = currentframe().f_lineno + 1
-        raise PerceptionFailedOnPurpose()
-
-
-class RaisesOnceThenFails(Behaviour):
-    """
-    Raises on its first update and fails on every later one.
-    """
-
-    def __init__(self) -> None:
-        super().__init__(name="RaisesOnceThenFails")
-        self.has_raised = False
-
-    def update(self) -> Status:
-        if self.has_raised:
-            return Status.FAILURE
-        self.has_raised = True
-        raise PerceptionFailedOnPurpose()
-
-
-def raised_failure(behaviour: RaisesHoldingAValue) -> PerceptionFailedOnPurpose:
-    """
-    :return: The exception the update of ``behaviour`` raised.
-    """
-    with pytest.raises(PerceptionFailedOnPurpose) as raised:
-        behaviour.update()
-    return raised.value
-
 
 # %% Fixtures
 
@@ -176,7 +126,7 @@ def test_record_names_the_failing_behaviour_and_where_it_raised() -> None:
             f"{PerceptionFailedOnPurpose.__module__}."
             f"{PerceptionFailedOnPurpose.__qualname__}"
         ),
-        file_name=__file__,
+        file_name=inspect.getsourcefile(RaisesHoldingAValue),
         line_number=behaviour.raising_line,
     )
 
@@ -271,7 +221,11 @@ def test_report_manifest_holds_the_environment(
     archive_path = tmp_path / "report.zip"
 
     FailureReport(
-        environment=environment, failures=[], log_lines=[], frames=[]
+        environment=environment,
+        failures=[],
+        log_lines=[],
+        frames=[],
+        newest_exception=None,
     ).write_archive(archive_path=archive_path)
 
     report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
@@ -289,7 +243,11 @@ def test_report_holds_the_failures_and_log_lines(
     archive_path = tmp_path / "report.zip"
 
     FailureReport(
-        environment=environment, failures=failures, log_lines=log_lines, frames=[]
+        environment=environment,
+        failures=failures,
+        log_lines=log_lines,
+        frames=[],
+        newest_exception=None,
     ).write_archive(archive_path=archive_path)
 
     report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
@@ -303,7 +261,11 @@ def test_report_frames_play_back(
     archive_path = tmp_path / "report.zip"
 
     FailureReport(
-        environment=environment, failures=[], log_lines=[], frames=recorded_frames
+        environment=environment,
+        failures=[],
+        log_lines=[],
+        frames=recorded_frames,
+        newest_exception=None,
     ).write_archive(archive_path=archive_path)
 
     report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
@@ -332,7 +294,11 @@ def test_report_holds_the_query_of_the_newest_frame(
     archive_path = tmp_path / "report.zip"
 
     FailureReport(
-        environment=environment, failures=[], log_lines=[], frames=recorded_frames
+        environment=environment,
+        failures=[],
+        log_lines=[],
+        frames=recorded_frames,
+        newest_exception=None,
     ).write_archive(archive_path=archive_path)
 
     report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
@@ -347,7 +313,11 @@ def test_report_without_a_query_has_no_query_entry(
     archive_path = tmp_path / "report.zip"
 
     FailureReport(
-        environment=environment, failures=[], log_lines=[], frames=recorded_frames
+        environment=environment,
+        failures=[],
+        log_lines=[],
+        frames=recorded_frames,
+        newest_exception=None,
     ).write_archive(archive_path=archive_path)
 
     report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
@@ -540,3 +510,63 @@ def test_report_key_in_a_pipeline_window_writes_a_report(
 
     assert keeps_running
     assert len(list(reporter.report_directory.iterdir())) == 1
+
+
+# %% Failure dumps
+
+
+def variables_of_the_failing_frame(*, archive_path: Path, directory: Path) -> dict:
+    """
+    :return: The variables of the innermost frame of the stack the failure dump of the
+        report ``archive_path`` holds, as loaded back from it.
+    """
+    report = extracted_report(archive_path=archive_path, directory=directory)
+    traceback = pydumpling.load_dumpling(report / FailureReportEntry.FAILURE_DUMP)[
+        "traceback"
+    ]
+    while traceback.tb_next is not None:
+        traceback = traceback.tb_next
+    return traceback.tb_frame.f_locals
+
+
+def test_report_holds_a_dump_of_the_failure_with_its_variables(
+    reporter: FailureReporter, tmp_path: Path
+) -> None:
+    Blackboard().set(BBIdentifier.FAILURE_REPORTER, reporter)
+    behaviour = RaisesToTheBlackboard()
+
+    behaviour.update()
+
+    [archive_path] = reporter.report_directory.iterdir()
+    variables = variables_of_the_failing_frame(
+        archive_path=archive_path, directory=tmp_path / "report"
+    )
+    assert variables["held_value"] == behaviour.held_value
+
+
+def test_report_dumps_the_newest_failure(
+    reporter: FailureReporter, tmp_path: Path
+) -> None:
+    Blackboard().set(BBIdentifier.FAILURE_REPORTER, reporter)
+    RaisesToTheBlackboard().update()
+    clear_blackboard_exception()
+    newest_behaviour = RaisesToTheBlackboard(
+        held_value="the value of the newest failure"
+    )
+    newest_behaviour.update()
+
+    archive_path = reporter.write_report()
+
+    variables = variables_of_the_failing_frame(
+        archive_path=archive_path, directory=tmp_path / "report"
+    )
+    assert variables["held_value"] == newest_behaviour.held_value
+
+
+def test_report_without_a_failure_holds_no_dump(
+    reporter: FailureReporter, tmp_path: Path
+) -> None:
+    archive_path = reporter.write_report()
+
+    report = extracted_report(archive_path=archive_path, directory=tmp_path / "report")
+    assert not (report / FailureReportEntry.FAILURE_DUMP).exists()

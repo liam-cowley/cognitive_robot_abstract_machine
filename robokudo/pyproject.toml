@@ -42,7 +42,8 @@ dependencies = [
     "transformers",
     "faiss-cpu",
     "ultralytics",
-    "trimesh"
+    "trimesh",
+    "pydumpling>=0.2.0",
 ]
 
 [project.urls]

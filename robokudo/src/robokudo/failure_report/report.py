@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pydumpling
+from pydumpling.options import DumpOptions
 from rosidl_runtime_py import message_to_yaml
 
 from krrood.adapters.json_serializer import to_json
@@ -55,6 +57,15 @@ class FailureReportEntry(PathEnumeration):
     The query of the newest frame that has one; absent if none has.
     """
 
+    FAILURE_DUMP = Path("failure.dump")
+    """
+    The stack of the newest failure with the values of all its variables, as
+    :mod:`pydumpling` dumps it; absent if nothing failed.
+
+    Open it with ``python -m pydumpling --debug failure.dump`` in a checkout of the
+    reported code. Like any pickle, load only dumps from people you trust.
+    """
+
 
 # %% Report
 
@@ -85,6 +96,11 @@ class FailureReport:
     The recent camera frames, oldest first.
     """
 
+    newest_exception: BaseException | None
+    """
+    The exception of the newest failure, with its stack; None if nothing failed.
+    """
+
     def write_archive(self, *, archive_path: Path) -> None:
         """
         Write the report as the zip archive ``archive_path``, laid out as
@@ -110,6 +126,16 @@ class FailureReport:
             if queries:
                 (directory / FailureReportEntry.QUERY).write_text(
                     message_to_yaml(queries[-1])
+                )
+            if self.newest_exception is not None:
+                pydumpling.save_dumping(
+                    directory / FailureReportEntry.FAILURE_DUMP,
+                    exc_info=(
+                        type(self.newest_exception),
+                        self.newest_exception,
+                        self.newest_exception.__traceback__,
+                    ),
+                    options=DumpOptions.unlimited(),
                 )
             shutil.make_archive(
                 base_name=str(archive_path.with_suffix("")),

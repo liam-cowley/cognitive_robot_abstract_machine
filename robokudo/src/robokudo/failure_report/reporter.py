@@ -67,6 +67,12 @@ class FailureReporter:
     The recent failures, oldest first.
     """
 
+    newest_exception: BaseException | None = field(init=False, default=None, repr=False)
+    """
+    The exception of the newest failure, which keeps the variables of its stack alive
+    until a newer one replaces it; None until something fails.
+    """
+
     reported_origins: set[FailureOrigin] = field(init=False, default_factory=set)
     """
     The origins of the failures a report was written for.
@@ -97,6 +103,7 @@ class FailureReporter:
         self.remember_frames()
         failure = FailureRecord.from_exception(exception=exception)
         self.recent_failures.append(failure)
+        self.newest_exception = exception
         if failure.origin in self.reported_origins:
             return None
         self.reported_origins.add(failure.origin)
@@ -119,6 +126,7 @@ class FailureReporter:
             failures=list(self.recent_failures),
             log_lines=list(self.recent_log_lines.lines),
             frames=list(self.recent_frames.frames),
+            newest_exception=self.newest_exception,
         ).write_archive(archive_path=archive_path)
         logging.getLogger(LOGGING_IDENTIFIER_MAIN_EXECUTABLE).warning(
             f"Wrote a failure report to {archive_path}"
