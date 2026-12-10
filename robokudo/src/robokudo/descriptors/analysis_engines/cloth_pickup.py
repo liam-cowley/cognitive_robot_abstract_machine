@@ -9,13 +9,14 @@ from py_trees.composites import Sequence
 from py_trees.decorators import FailureIsSuccess, RunningIsFailure
 
 from robokudo.analysis_engine import AnalysisEngineInterface
-from robokudo.annotators.cloth_height_coloring import ClothHeightColoringAnnotator
+from robokudo.annotators.laundry.cloth_height_coloring import (
+    ClothHeightColoringAnnotator,
+)
 from robokudo.annotators.cluster_pose_bb import ClusterPoseBBAnnotator
 from robokudo.annotators.collection_reader import CollectionReaderAnnotator
-from robokudo.annotators.hypothesis_point_cloud import HypothesisPointCloudAnnotator
 from robokudo.annotators.image_preprocessor import ImagePreprocessorAnnotator
-from robokudo.annotators.laundry_grasp_connector import LaundryGraspConnector
-from robokudo.annotators.laundry_grasp_pose import LaundryGraspPoseAnnotator
+from robokudo.annotators.laundry.laundry_grasp_connector import LaundryGraspConnector
+from robokudo.annotators.laundry.laundry_grasp_pose import LaundryGraspPoseAnnotator
 from robokudo.annotators.plane import PlaneAnnotator
 from robokudo.annotators.open_vocabulary_object_detection_annotator import (
     OpenVocabularyObjectDetectionAnnotator,

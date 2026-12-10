@@ -12,13 +12,14 @@ import dataclasses
 import numpy as np
 import pytest
 
-from robokudo.annotators.exceptions import GripperOpeningMissing
-from robokudo.annotators.laundry_grasp_pose import LaundryGraspPoseAnnotator
+from robokudo.annotators.laundry.exceptions import GripperOpeningMissing
+from robokudo.annotators.laundry.laundry_grasp_pose import LaundryGraspPoseAnnotator
 from robokudo.cas import CAS
 from robokudo.types.camera import RegisteredDepthImage
 from robokudo.types.cv import Point2D
 from robokudo.types.laundry import BasketFootprint
 from robokudo.types.scene import ObjectHypothesis
+from semantic_digital_twin.datastructures.camera_resolution import CameraResolution
 
 from .dataset.laundry_basket_on_floor import LaundryBasketScene
 from .test_cloth_unfolding import update_in_pipeline
@@ -73,7 +74,11 @@ def test_the_grasp_keeps_half_the_gripper_opening_from_the_walls(
     [grasp] = laundry_grasps(basket)
     depth = RegisteredDepthImage.from_cas(cas)
     rows, columns = np.nonzero(
-        basket.roi.full_image_mask((scene.image_size, scene.image_size))
+        basket.roi.place_mask(
+            image_resolution=CameraResolution(
+                width=scene.image_size, height=scene.image_size
+            )
+        )
     )
     right_wall = np.nanmax(depth.world_points(np.column_stack([columns, rows]))[:, 0])
     clearance = grasp_annotator.descriptor.parameters.gripper_maximum_opening / 2

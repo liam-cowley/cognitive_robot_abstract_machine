@@ -13,7 +13,7 @@ from krrood_spatial_math.spatial_types import Pose
 from semantic_digital_twin.world import World
 from typing_extensions import Callable
 
-from robokudo.annotators.steady_laundry_grasp import SteadyLaundryGraspAnnotator
+from robokudo.annotators.laundry.steady_laundry_grasp import SteadyLaundryGraspAnnotator
 from robokudo.behaviours.query_stream import QueryStream
 from robokudo.cas import CAS
 from robokudo.types.annotation import Classification

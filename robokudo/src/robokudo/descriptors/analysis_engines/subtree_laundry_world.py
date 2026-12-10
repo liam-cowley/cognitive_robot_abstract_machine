@@ -12,7 +12,7 @@ from py_trees.composites import Sequence
 
 from robokudo.analysis_engine import SubtreeInterface
 from robokudo.annotators.cluster_pose_bb import ClusterPoseBBAnnotator
-from robokudo.annotators.hypothesis_point_cloud import HypothesisPointCloudAnnotator
+from robokudo.annotators.mask_point_cloud import MaskPointCloudAnnotator
 from robokudo.annotators.outlier_removal_objecthypothesis import (
     OutlierRemovalOnObjectHypothesisAnnotator,
 )
@@ -71,7 +71,7 @@ class Subtree(SubtreeInterface):
         sequence = Sequence(f"{prefix}LaundryWorld", memory=True)
         sequence.add_children(
             [
-                HypothesisPointCloudAnnotator(name=f"{prefix}HypothesisPointCloud"),
+                MaskPointCloudAnnotator(name=f"{prefix}MaskPointCloud"),
                 OutlierRemovalOnObjectHypothesisAnnotator(
                     name=f"{prefix}OutlierRemoval",
                     descriptor=outlier_removal_descriptor,

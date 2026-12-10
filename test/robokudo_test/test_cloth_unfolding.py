@@ -14,14 +14,19 @@ from py_trees.blackboard import Blackboard
 from py_trees.common import Status
 
 from krrood_spatial_math.spatial_types import Point3
-from robokudo.annotators.cloth_fold_detection import ClothFoldAnnotator, FoldRegion
-from robokudo.annotators.cloth_grasp_points import ClothGraspPointAnnotator
-from robokudo.annotators.cloth_height_coloring import ClothHeightColoringAnnotator
-from robokudo.annotators.cloth_outline import ClothOutlineAnnotator
-from robokudo.annotators.cloth_stretch import ClothStretchAnnotator
+from robokudo.annotators.laundry.cloth_fold_detection import (
+    ClothFoldAnnotator,
+    FoldRegion,
+)
+from robokudo.annotators.laundry.cloth_grasp_points import ClothGraspPointAnnotator
+from robokudo.annotators.laundry.cloth_height_coloring import (
+    ClothHeightColoringAnnotator,
+)
+from robokudo.annotators.laundry.cloth_outline import ClothOutlineAnnotator
+from robokudo.annotators.laundry.cloth_stretch import ClothStretchAnnotator
 from robokudo.annotators.core import BaseAnnotator
 from robokudo.annotators.outputs import AnnotatorOutputs
-from robokudo.annotators.exceptions import ClothMaskMissing
+from robokudo.annotators.laundry.exceptions import ClothMaskMissing
 from robokudo.cas import CAS, CASViews
 from robokudo.pipeline import Pipeline
 from robokudo.types.annotation import Classification

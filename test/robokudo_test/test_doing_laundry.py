@@ -25,20 +25,22 @@ import robokudo.world
 from robokudo.annotators.cluster_pose_bb import ClusterPoseBBAnnotator
 from robokudo.annotators.collection_reader import CollectionReaderAnnotator
 from robokudo.annotators.core import ThreadedAnnotator
-from robokudo.annotators.hypothesis_point_cloud import HypothesisPointCloudAnnotator
+from robokudo.annotators.mask_point_cloud import MaskPointCloudAnnotator
 from robokudo.annotators.image_preprocessor import ImagePreprocessorAnnotator
-from robokudo.annotators.laundry_grasp_connector import LaundryGraspConnector
-from robokudo.annotators.laundry_grasp_pose import LaundryGraspPoseAnnotator
-from robokudo.annotators.laundry_grasp_result import LaundryGraspResultAnnotator
+from robokudo.annotators.laundry.laundry_grasp_connector import LaundryGraspConnector
+from robokudo.annotators.laundry.laundry_grasp_pose import LaundryGraspPoseAnnotator
+from robokudo.annotators.laundry.laundry_grasp_result import LaundryGraspResultAnnotator
 from robokudo.annotators.outputs import AnnotatorOutputs
 from robokudo.annotators.query import GenerateQueryResult
 from robokudo.annotators.semantic_annotation_connector import (
     SemanticAnnotationConnector,
 )
 from robokudo.annotators.semantic_world_connector import SemanticDigitalTwinConnector
-from robokudo.annotators.steady_laundry_grasp import SteadyLaundryGraspAnnotator
-from robokudo.annotators.tshirt_keypoint_connector import TShirtKeypointConnector
-from robokudo.annotators.tshirt_keypoints import TShirtKeypointAnnotator
+from robokudo.annotators.laundry.steady_laundry_grasp import SteadyLaundryGraspAnnotator
+from robokudo.annotators.laundry.tshirt_keypoint_connector import (
+    TShirtKeypointConnector,
+)
+from robokudo.annotators.laundry.tshirt_keypoints import TShirtKeypointAnnotator
 from robokudo.annotators.open_vocabulary_object_detection_annotator import (
     OpenVocabularyObjectDetectionAnnotator,
     Owlv2ForObjectDetection,
@@ -246,7 +248,7 @@ def basket_pose_from_find_basket_subtree(
         )
         assert status == Status.SUCCESS
         if smear_depth_behind_the_rim and isinstance(
-            behaviour, HypothesisPointCloudAnnotator
+            behaviour, MaskPointCloudAnnotator
         ):
             points = np.asarray(basket.points.points)
             rim = points[np.argsort(points[:, 2])[:50]]

@@ -14,7 +14,7 @@ from py_trees.composites import Sequence
 
 from robokudo.analysis_engine import SubtreeInterface
 from robokudo.annotators.cluster_pose_bb import ClusterPoseBBAnnotator
-from robokudo.annotators.hypothesis_point_cloud import HypothesisPointCloudAnnotator
+from robokudo.annotators.mask_point_cloud import MaskPointCloudAnnotator
 from robokudo.annotators.open_vocabulary_object_detection_annotator import (
     OpenVocabularyObjectDetectionAnnotator,
 )
@@ -24,11 +24,13 @@ from robokudo.annotators.semantic_annotation_connector import (
     SemanticAnnotationConnector,
 )
 from robokudo.annotators.semantic_world_connector import SemanticDigitalTwinConnector
-from robokudo.annotators.tshirt_keypoint_connector import TShirtKeypointConnector
-from robokudo.annotators.tshirt_keypoint_estimator import (
-    ViTPoseTShirtKeypointEstimator,
+from robokudo.annotators.laundry.tshirt_keypoint_connector import (
+    TShirtKeypointConnector,
 )
-from robokudo.annotators.tshirt_keypoints import TShirtKeypointAnnotator
+from robokudo.annotators.laundry.tshirt_keypoint_estimator import (
+    TShirtKeypointEstimator,
+)
+from robokudo.annotators.laundry.tshirt_keypoints import TShirtKeypointAnnotator
 from robokudo.types.tshirt_keypoints import TShirtClassName
 from semantic_digital_twin.semantic_annotations.semantic_annotations import TShirt
 
@@ -77,11 +79,11 @@ class Subtree(SubtreeInterface):
                     name="TShirtDetection", descriptor=detection_descriptor
                 ),
                 TShirtKeypointAnnotator(
-                    estimator=ViTPoseTShirtKeypointEstimator.from_directory(
+                    estimator=TShirtKeypointEstimator.from_directory(
                         directory=self.keypoint_model_directory
                     )
                 ),
-                HypothesisPointCloudAnnotator(name="TShirtHypothesisPointCloud"),
+                MaskPointCloudAnnotator(name="TShirtMaskPointCloud"),
                 ClusterPoseBBAnnotator(name="TShirtClusterPoseBB"),
                 SemanticDigitalTwinConnector(name="TShirtSemanticWorldConnector"),
                 SemanticAnnotationConnector(

@@ -20,7 +20,7 @@ from krrood.patterns.classproperty import classproperty
 from py_trees.common import Status
 
 from robokudo.annotators.core import BaseAnnotator
-from robokudo.annotators.exceptions import (
+from robokudo.annotators.laundry.exceptions import (
     CameraImageAxisVertical,
     FloorPlaneMissing,
     GripperOpeningMissing,
@@ -37,6 +37,7 @@ from robokudo.types.laundry import (
     LaundrySurfaceShape,
 )
 from robokudo.types.scene import ObjectHypothesis
+from semantic_digital_twin.datastructures.camera_resolution import CameraResolution
 from semantic_digital_twin.world_description.geometry import Color
 
 # %% annotator
@@ -305,7 +306,11 @@ class LaundryGraspPoseAnnotator(BaseAnnotator):
         )
         graspable_heights = np.full(heights.shape, np.nan)
         basket_rows, basket_columns = np.nonzero(
-            basket.roi.full_image_mask(heights.shape)
+            basket.roi.place_mask(
+                image_resolution=CameraResolution(
+                    width=heights.shape[1], height=heights.shape[0]
+                )
+            )
         )
         basket_points = depth.world_points(
             np.column_stack([basket_columns, basket_rows])
@@ -466,7 +471,11 @@ class LaundryGraspPoseAnnotator(BaseAnnotator):
         left, top, right, bottom = basket.roi.roi.get_corner_points()
         laundry_mask = np.zeros(image_shape, dtype=np.uint8)
         for garment in laundry:
-            garment_mask = garment.roi.full_image_mask(image_shape)
+            garment_mask = garment.roi.place_mask(
+                image_resolution=CameraResolution(
+                    width=image_shape[1], height=image_shape[0]
+                )
+            )
             if garment_mask[top:bottom, left:right].any():
                 laundry_mask |= garment_mask
         rows, columns = np.nonzero(laundry_mask)

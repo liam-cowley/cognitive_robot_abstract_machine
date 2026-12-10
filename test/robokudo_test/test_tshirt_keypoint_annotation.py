@@ -23,7 +23,10 @@ from transformers import (
 )
 
 import robokudo.world
-from robokudo.annotators.exceptions import SurfacePlaneMissing, TShirtNotAnnotated
+from robokudo.annotators.laundry.exceptions import (
+    SurfacePlaneMissing,
+    TShirtNotAnnotated,
+)
 from robokudo.annotators.open_vocabulary_object_detection_annotator import (
     OpenVocabularyObjectDetectionAnnotator,
 )
@@ -32,13 +35,14 @@ from robokudo.annotators.query import GenerateQueryResult
 from robokudo.annotators.semantic_annotation_connector import (
     SemanticAnnotationConnector,
 )
-from robokudo.annotators.tshirt_keypoint_connector import TShirtKeypointConnector
-from robokudo.annotators.tshirt_keypoint_estimator import (
+from robokudo.annotators.laundry.tshirt_keypoint_connector import (
+    TShirtKeypointConnector,
+)
+from robokudo.annotators.laundry.tshirt_keypoint_estimator import (
     TShirtKeypointEstimator,
     TShirtKeypointPixels,
-    ViTPoseTShirtKeypointEstimator,
 )
-from robokudo.annotators.tshirt_keypoints import TShirtKeypointAnnotator
+from robokudo.annotators.laundry.tshirt_keypoints import TShirtKeypointAnnotator
 from robokudo.cas import CAS
 from robokudo.descriptors.analysis_engines.subtree_tshirt_keypoints import Subtree
 from robokudo.types.annotation import Classification, Plane
@@ -65,7 +69,8 @@ pytestmark = pytest.mark.usefixtures("annotator_output_buffer")
 @dataclass(kw_only=True)
 class FixedKeypointEstimator(TShirtKeypointEstimator):
     """
-    Estimates the same pixels for every region, and remembers the regions it was given.
+    Estimates the same pixels for every region, and remembers the regions it was given,
+    without running its model.
     """
 
     estimate_to_return: TShirtKeypointPixels
@@ -150,7 +155,9 @@ def keypoint_annotator(
     descriptor = TShirtKeypointAnnotator.Descriptor()
     descriptor.parameters.height_above_surface = height_above_surface
     return TShirtKeypointAnnotator(
-        estimator=FixedKeypointEstimator(estimate_to_return=estimate),
+        estimator=FixedKeypointEstimator(
+            model=small_untrained_keypoint_model(), estimate_to_return=estimate
+        ),
         descriptor=descriptor,
     )
 
@@ -403,11 +410,9 @@ def test_the_side_towards_the_top_right_is_renamed_right() -> None:
 # %% the ViTPose estimator
 
 
-@pytest.fixture
-def vitpose_estimator() -> ViTPoseTShirtKeypointEstimator:
+def small_untrained_keypoint_model() -> VitPoseForPoseEstimation:
     """
-    :return: An estimator with a small, untrained ViTPose model that sees 64 by 48
-        pixel crops.
+    :return: A small, untrained ViTPose model that sees 64 by 48 pixel crops.
     """
     configuration = VitPoseConfig(
         backbone_config=VitPoseBackboneConfig(
@@ -421,13 +426,19 @@ def vitpose_estimator() -> ViTPoseTShirtKeypointEstimator:
         ),
         num_labels=len(TShirtKeypoint),
     )
-    return ViTPoseTShirtKeypointEstimator(
-        model=VitPoseForPoseEstimation(configuration).eval()
-    )
+    return VitPoseForPoseEstimation(configuration).eval()
+
+
+@pytest.fixture
+def vitpose_estimator() -> TShirtKeypointEstimator:
+    """
+    :return: An estimator with :func:`small_untrained_keypoint_model`.
+    """
+    return TShirtKeypointEstimator(model=small_untrained_keypoint_model())
 
 
 def test_the_crop_is_centered_on_the_region(
-    vitpose_estimator: ViTPoseTShirtKeypointEstimator,
+    vitpose_estimator: TShirtKeypointEstimator,
 ) -> None:
     """
     The middle of the region lands in the middle of the crop.
@@ -441,7 +452,7 @@ def test_the_crop_is_centered_on_the_region(
 
 
 def test_the_padded_region_fills_the_crops_width(
-    vitpose_estimator: ViTPoseTShirtKeypointEstimator,
+    vitpose_estimator: TShirtKeypointEstimator,
 ) -> None:
     """
     A region wider than the crop's aspect ratio, padded, spans the crop from side to
@@ -457,7 +468,7 @@ def test_the_padded_region_fills_the_crops_width(
 
 
 def test_the_mirrored_crop_shows_the_left_of_the_region_on_its_right(
-    vitpose_estimator: ViTPoseTShirtKeypointEstimator,
+    vitpose_estimator: TShirtKeypointEstimator,
 ) -> None:
     """
     The mirrored crop flips the region about the crop's vertical center line.
@@ -480,14 +491,14 @@ def test_a_heatmaps_peak_is_found_between_cells() -> None:
     heatmap = np.zeros((1, 5, 5), dtype=np.float32)
     heatmap[0, 2, 1:4] = [0.5, 1.0, 0.75]
 
-    peaks, values = ViTPoseTShirtKeypointEstimator.heatmap_peaks(heatmaps=heatmap)
+    peaks, values = TShirtKeypointEstimator.heatmap_peaks(heatmaps=heatmap)
 
     assert peaks[0] == pytest.approx([2.0 + 0.5 * 0.25 / 0.75, 2.0])
     assert values[0] == pytest.approx(1.0)
 
 
 def test_the_estimate_has_a_pixel_and_a_confidence_for_every_keypoint(
-    vitpose_estimator: ViTPoseTShirtKeypointEstimator,
+    vitpose_estimator: TShirtKeypointEstimator,
 ) -> None:
     """
     However sure the model is, the estimate holds each keypoint once.

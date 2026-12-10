@@ -11,7 +11,7 @@ from krrood.patterns.classproperty import classproperty
 from py_trees.common import Status
 
 from robokudo.annotators.core import BaseAnnotator
-from robokudo.annotators.exceptions import ClothMaskMissing
+from robokudo.annotators.laundry.exceptions import ClothMaskMissing
 from robokudo.cas import CAS, CASViews
 from robokudo.types.annotation import Classification
 from robokudo.types.cloth import ClothHypothesis

@@ -8,8 +8,10 @@ from __future__ import annotations
 from py_trees.composites import Sequence
 
 from robokudo.analysis_engine import SubtreeInterface
-from robokudo.annotators.cloth_fold_detection import ClothFoldAnnotator
-from robokudo.annotators.cloth_height_coloring import ClothHeightColoringAnnotator
+from robokudo.annotators.laundry.cloth_fold_detection import ClothFoldAnnotator
+from robokudo.annotators.laundry.cloth_height_coloring import (
+    ClothHeightColoringAnnotator,
+)
 from robokudo.annotators.yolo_annotator import YoloAnnotator
 from robokudo.cas import CASViews
 

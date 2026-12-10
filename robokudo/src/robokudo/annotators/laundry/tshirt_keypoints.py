@@ -14,8 +14,8 @@ from py_trees.common import Status
 
 from krrood_spatial_math.spatial_types import Point3
 from robokudo.annotators.core import BaseAnnotator, ThreadedAnnotator
-from robokudo.annotators.exceptions import SurfacePlaneMissing
-from robokudo.annotators.tshirt_keypoint_estimator import (
+from robokudo.annotators.laundry.exceptions import SurfacePlaneMissing
+from robokudo.annotators.laundry.tshirt_keypoint_estimator import (
     TShirtKeypointEstimator,
     TShirtKeypointPixels,
 )

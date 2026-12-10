@@ -14,7 +14,7 @@ from py_trees.common import Status
 from semantic_digital_twin.adapters.ros.msg_converter import SemDTToRos2Converter
 from semantic_digital_twin.world import World
 
-from robokudo.annotators.laundry_grasp_result import LaundryGraspResultAnnotator
+from robokudo.annotators.laundry.laundry_grasp_result import LaundryGraspResultAnnotator
 from robokudo.cas import CAS
 from robokudo.identifier import BBIdentifier
 from robokudo.types.annotation import Classification

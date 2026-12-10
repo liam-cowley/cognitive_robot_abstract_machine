@@ -12,14 +12,14 @@ from dataclasses import dataclass
 from py_trees.composites import Sequence
 
 from robokudo.analysis_engine import SubtreeInterface
-from robokudo.annotators.laundry_grasp_connector import LaundryGraspConnector
-from robokudo.annotators.laundry_grasp_pose import LaundryGraspPoseAnnotator
-from robokudo.annotators.laundry_grasp_result import LaundryGraspResultAnnotator
+from robokudo.annotators.laundry.laundry_grasp_connector import LaundryGraspConnector
+from robokudo.annotators.laundry.laundry_grasp_pose import LaundryGraspPoseAnnotator
+from robokudo.annotators.laundry.laundry_grasp_result import LaundryGraspResultAnnotator
 from robokudo.annotators.open_vocabulary_object_detection_annotator import (
     OpenVocabularyObjectDetectionAnnotator,
 )
 from robokudo.annotators.plane import PlaneAnnotator
-from robokudo.annotators.steady_laundry_grasp import SteadyLaundryGraspAnnotator
+from robokudo.annotators.laundry.steady_laundry_grasp import SteadyLaundryGraspAnnotator
 from robokudo.behaviours.query_stream import QueryStream, StartQueryStream
 from robokudo.descriptors.analysis_engines.subtree_laundry_world import (
     Subtree as LaundryWorldSubtree,

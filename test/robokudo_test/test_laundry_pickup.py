@@ -12,10 +12,13 @@ import open3d
 import pytest
 
 import robokudo.world
-from robokudo.annotators.hypothesis_point_cloud import HypothesisPointCloudAnnotator
-from robokudo.annotators.exceptions import FloorPlaneMissing, LaundryBasketNotAnnotated
-from robokudo.annotators.laundry_grasp_connector import LaundryGraspConnector
-from robokudo.annotators.laundry_grasp_pose import LaundryGraspPoseAnnotator
+from robokudo.annotators.mask_point_cloud import MaskPointCloudAnnotator
+from robokudo.annotators.laundry.exceptions import (
+    FloorPlaneMissing,
+    LaundryBasketNotAnnotated,
+)
+from robokudo.annotators.laundry.laundry_grasp_connector import LaundryGraspConnector
+from robokudo.annotators.laundry.laundry_grasp_pose import LaundryGraspPoseAnnotator
 from robokudo.cas import CAS, CASViews
 from robokudo.types.annotation import Classification, Plane
 from robokudo.types.camera import RegisteredDepthImage
@@ -26,6 +29,7 @@ from robokudo.types.laundry import (
     LaundryGraspAnnotation,
 )
 from robokudo.types.scene import ObjectHypothesis
+from semantic_digital_twin.datastructures.camera_resolution import CameraResolution
 from semantic_digital_twin.robots.hsrb import HSRBGripper
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
@@ -123,7 +127,7 @@ def test_a_segmented_object_gets_the_point_cloud_its_mask_covers(
     """
     Every depth measurement inside the mask becomes a point of the object.
     """
-    update_in_pipeline(HypothesisPointCloudAnnotator(), cas)
+    update_in_pipeline(MaskPointCloudAnnotator(), cas)
 
     assert len(basket.points.points) == np.count_nonzero(scene.basket_mask())
 
@@ -137,7 +141,7 @@ def test_an_object_that_has_a_point_cloud_keeps_it(
     points = open3d.geometry.PointCloud()
     basket.points = points
 
-    update_in_pipeline(HypothesisPointCloudAnnotator(), cas)
+    update_in_pipeline(MaskPointCloudAnnotator(), cas)
 
     assert basket.points is points
 
@@ -149,7 +153,7 @@ def test_an_object_without_a_mask_gets_no_point_cloud(cas: CAS) -> None:
     hypothesis = ObjectHypothesis()
     cas.annotations.append(hypothesis)
 
-    update_in_pipeline(HypothesisPointCloudAnnotator(), cas)
+    update_in_pipeline(MaskPointCloudAnnotator(), cas)
 
     assert hypothesis.points is None
 
@@ -215,7 +219,11 @@ def test_the_laundry_farthest_from_a_tilted_floor_is_grasped(
     [grasp] = laundry_grasps(basket)
     depth = RegisteredDepthImage.from_cas(cas)
     basket_rows, basket_columns = np.nonzero(
-        basket.roi.full_image_mask((scene.image_size, scene.image_size))
+        basket.roi.place_mask(
+            image_resolution=CameraResolution(
+                width=scene.image_size, height=scene.image_size
+            )
+        )
     )
     left_wall = np.nanmin(
         depth.world_points(np.column_stack([basket_columns, basket_rows]))[:, 0]

@@ -5,8 +5,8 @@ Analysis engine perceiving a T-shirt while it is unfolded, from a RealSense came
 from __future__ import annotations
 
 from robokudo.analysis_engine import AnalysisEngineInterface
-from robokudo.annotators.cloth_grasp_points import ClothGraspPointAnnotator
-from robokudo.annotators.cloth_stretch import ClothStretchAnnotator
+from robokudo.annotators.laundry.cloth_grasp_points import ClothGraspPointAnnotator
+from robokudo.annotators.laundry.cloth_stretch import ClothStretchAnnotator
 from robokudo.annotators.collection_reader import CollectionReaderAnnotator
 from robokudo.annotators.image_preprocessor import ImagePreprocessorAnnotator
 from robokudo.descriptors.factories.cr_descriptor_factory import (

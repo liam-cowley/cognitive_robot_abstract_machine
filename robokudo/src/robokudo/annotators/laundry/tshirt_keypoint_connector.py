@@ -9,7 +9,7 @@ from py_trees.common import Status
 
 from robokudo import world
 from robokudo.annotators.core import BaseAnnotator
-from robokudo.annotators.exceptions import TShirtNotAnnotated
+from robokudo.annotators.laundry.exceptions import TShirtNotAnnotated
 from robokudo.cas import CAS
 from robokudo.types.scene import ObjectHypothesis
 from robokudo.types.tshirt_keypoints import TShirtKeypointAnnotation

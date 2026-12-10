@@ -4,7 +4,6 @@ Estimating the image pixels of the keypoints of a T-shirt in a region of a color
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -78,31 +77,15 @@ class TShirtKeypointPixels:
         )
 
 
-# %% estimators
-
-
-class TShirtKeypointEstimator(ABC):
-    """
-    Estimates where the keypoints of a T-shirt lie in a color image.
-    """
-
-    @abstractmethod
-    def estimate(
-        self, *, image: npt.NDArray[np.uint8], region: Rect
-    ) -> TShirtKeypointPixels:
-        """
-        :param image: A color image in RGB channel order.
-        :param region: The region of the image a T-shirt was detected in.
-        :return: The pixel of every keypoint of that T-shirt, with the sides named
-            as in :attr:`TShirtKeypointPixels.with_left_towards_bottom_left`.
-        """
+# %% estimator
 
 
 @dataclass(kw_only=True)
-class ViTPoseTShirtKeypointEstimator(TShirtKeypointEstimator):
+class TShirtKeypointEstimator:
     """
-    Estimates the keypoints with a ViTPose model trained on T-shirt crops: the model
-    sees the detected region and its mirror image, and the two estimates are averaged.
+    Estimates where the keypoints of a T-shirt lie in a color image with a ViTPose model
+    trained on T-shirt crops, averaging its estimates of the detected region and of the
+    region's mirror image.
     """
 
     model: VitPoseForPoseEstimation
@@ -131,7 +114,7 @@ class ViTPoseTShirtKeypointEstimator(TShirtKeypointEstimator):
     """
 
     @classmethod
-    def from_directory(cls, *, directory: Path) -> ViTPoseTShirtKeypointEstimator:
+    def from_directory(cls, *, directory: Path) -> TShirtKeypointEstimator:
         """
         :param directory: A directory the keypoint model was saved to with
             ``save_pretrained``.
@@ -152,6 +135,12 @@ class ViTPoseTShirtKeypointEstimator(TShirtKeypointEstimator):
     def estimate(
         self, *, image: npt.NDArray[np.uint8], region: Rect
     ) -> TShirtKeypointPixels:
+        """
+        :param image: A color image in RGB channel order.
+        :param region: The region of the image a T-shirt was detected in.
+        :return: The pixel of every keypoint of that T-shirt, with the sides named
+            as in :attr:`TShirtKeypointPixels.with_left_towards_bottom_left`.
+        """
         height, width = self.input_size
         crop_transforms = [
             self.crop_transform(region=region, mirror=mirror)
@@ -258,20 +247,16 @@ class ViTPoseTShirtKeypointEstimator(TShirtKeypointEstimator):
         for keypoint_index, (row, column) in enumerate(zip(peak_rows, peak_columns)):
             heatmap = heatmaps[keypoint_index]
             if 0 < column < columns - 1:
-                peaks[keypoint_index, 0] += (
-                    ViTPoseTShirtKeypointEstimator.parabola_peak(
-                        before=heatmap[row, column - 1],
-                        at=heatmap[row, column],
-                        after=heatmap[row, column + 1],
-                    )
+                peaks[keypoint_index, 0] += TShirtKeypointEstimator.parabola_peak(
+                    before=heatmap[row, column - 1],
+                    at=heatmap[row, column],
+                    after=heatmap[row, column + 1],
                 )
             if 0 < row < rows - 1:
-                peaks[keypoint_index, 1] += (
-                    ViTPoseTShirtKeypointEstimator.parabola_peak(
-                        before=heatmap[row - 1, column],
-                        at=heatmap[row, column],
-                        after=heatmap[row + 1, column],
-                    )
+                peaks[keypoint_index, 1] += TShirtKeypointEstimator.parabola_peak(
+                    before=heatmap[row - 1, column],
+                    at=heatmap[row, column],
+                    after=heatmap[row + 1, column],
                 )
         return peaks, flat.max(axis=1).astype(np.float64)
 
