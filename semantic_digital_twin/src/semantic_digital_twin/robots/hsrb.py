@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from importlib.resources import files
 from pathlib import Path
+
+import numpy as np
 from typing_extensions import Self
 
 from krrood.patterns.classproperty import classproperty
@@ -44,6 +46,8 @@ from semantic_digital_twin.robots.robot_part_mixins import (
     HasTwoFingers,
     HasSensors,
 )
+from semantic_digital_twin.datastructures.wrench import ForceTorqueSensorLoad
+from semantic_digital_twin.robots.force_torque_sensor import WrenchCompensation
 from semantic_digital_twin.robots.robot_parts import (
     AbstractRobot,
     Arm,
@@ -82,6 +86,61 @@ class HSRBTopic(StrEnum):
     ODOMETRY = "laser_odom"
     """
     The topic the mobile base reports its odometry on.
+    """
+
+    RAW_WRENCH = "/wrist_wrench/raw"
+    """
+    What the wrist's force/torque sensor publishes, still carrying the gripper's weight.
+    """
+
+    LOAD_COMPENSATED_WRENCH = "/wrist_wrench/load_compensated"
+    """
+    The external contact wrench, once this workspace's compensation node has removed the
+    gripper's weight and the sensor's constant.
+
+    .. warning:: Named apart from the driver's own ``compensated`` topic on purpose. Two
+        publishers on one topic would hand a consumer alternating compensations, which
+        differ by the gripper's weight.
+    """
+
+
+class HSRBService(StrEnum):
+    """
+    The services of the HSRB that something outside the kinematic chain has to name.
+    """
+
+    RETARE_WRENCH = "/wrist_wrench/retare"
+    """
+    Tares the wrist sensor's compensation, so what it reads afterwards is contact alone.
+    """
+
+
+class HSRBFrame(StrEnum):
+    """
+    Frames of the HSRB that something outside the kinematic chain has to name.
+    """
+
+    LEVEL = "base_footprint"
+    """
+    The frame on the floor below the base: level, so its z axis points up.
+    """
+
+    WRIST_FORCE_TORQUE_SENSOR = "wrist_ft_sensor_frame"
+    """
+    The frame the wrist's force/torque sensor measures in.
+    """
+
+
+class HSRBAction(StrEnum):
+    """
+    The ROS actions the drivers of the real HSRB serve, by the name they serve them
+    under.
+    """
+
+    HAND_GRASP = "/gripper_controller/grasp"
+    """
+    Drives the hand's motor with a torque until the hand stalls, on what it holds or at
+    the end of its stroke.
     """
 
 
@@ -662,6 +721,30 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
         robot, they are tuned for the simulated joints to follow their commanded
         positions.
     """
+
+    @classproperty
+    def wrist_wrench_compensation(cls) -> WrenchCompensation:
+        """
+        What the Minebea six-axis sensor between the wrist and the gripper needs to
+        report contact force: the gripper hangs past it, so its weight swings through
+        the sensor axes as the wrist turns.
+
+        .. note:: The load was measured from a recording that turned the wrist through
+            the range of its roll and pitch, as
+            ``giskardpy/scripts/ros2-tools/identify_wrench_compensation.py`` describes.
+            Its centre of mass sits 4.2 cm down the sensor's z axis and, within what the
+            recording resolves, on that axis.
+        """
+        return WrenchCompensation(
+            uncompensated_topic_name=HSRBTopic.RAW_WRENCH,
+            compensated_topic_name=HSRBTopic.LOAD_COMPENSATED_WRENCH,
+            sensor_frame=HSRBFrame.WRIST_FORCE_TORQUE_SENSOR,
+            gravity_frame=HSRBFrame.LEVEL,
+            retare_service=HSRBService.RETARE_WRENCH,
+            load=ForceTorqueSensorLoad(
+                mass=0.5918, first_moment=np.array([-0.0002, 0.0, -0.0246])
+            ),
+        )
 
     @classmethod
     def get_ros_file_path(cls) -> str:

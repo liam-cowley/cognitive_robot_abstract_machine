@@ -1906,6 +1906,45 @@ class InvalidScanPattern(UsageError):
         return ""
 
 
+@dataclass(kw_only=True)
+class SensorTurnedTooLittleToMeasureItsLoadError(UsageError):
+    """
+    Raised when readings cannot tell a force/torque sensor's load from the constant it
+    reads besides it, because the sensor was held at one orientation throughout.
+    """
+
+    readings_recorded: int
+    """
+    How many readings the measurement was given.
+    """
+
+    condition_number: float
+    """
+    How badly the readings condition the measurement.
+    """
+
+    maximum_condition_number: float
+    """
+    How badly they were allowed to condition it.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"{self.readings_recorded} readings condition the load measurement at "
+            f"{self.condition_number:.0f}, more than the "
+            f"{self.maximum_condition_number:.0f} allowed: gravity pulls along nearly "
+            f"the same sensor axes throughout them, so the weight of the load and the "
+            f"constant the sensor reads besides it explain each other."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Record readings at orientations that differ: turn the sensor through the "
+            "range of two of its axes, holding it still and out of contact wherever a "
+            "reading is taken."
+        )
+
+
 @dataclass
 class MissingWorldError(UsageError):
     """
