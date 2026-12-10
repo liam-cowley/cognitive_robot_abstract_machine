@@ -16,6 +16,8 @@ from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionServer
 from rclpy.action.server import ServerGoalHandle
 from rclpy.node import Node
+from rclpy.service import Service
+from std_srvs.srv import Trigger
 from typing_extensions import Any, Iterator
 
 from cramph.context import StatechartContext
@@ -24,8 +26,12 @@ from cramph.node import StatechartNode
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart import ros2_nodes
 from giskardpy.motion_statechart.ros2_nodes.force_torque_monitor import (
+    AverageForceLimit,
     ForceImpactMonitor,
     ForceTorqueNode,
+)
+from giskardpy.motion_statechart.ros2_nodes.force_torque_tare import (
+    RetareForceTorqueSensor,
 )
 from giskardpy.motion_statechart.ros2_nodes.griplink import (
     GriplinkFlexActionServerTask,
@@ -66,6 +72,7 @@ class RosName(StrEnum):
     """
 
     WRENCH_TOPIC = "wrench"
+    RETARE_SERVICE = "retare"
     NAVIGATION_ACTION = "navigate"
     GRIP_ACTION = "grip"
     FLEXGRIP_ACTION = "flexgrip"
@@ -86,6 +93,18 @@ def _cases() -> list[NodeRoundTripCase]:
             ForceImpactMonitor,
             lambda world: [
                 ForceImpactMonitor(topic_name=RosName.WRENCH_TOPIC, force_threshold=10)
+            ],
+        ),
+        NodeRoundTripCase(
+            AverageForceLimit,
+            lambda world: [
+                AverageForceLimit(topic_name=RosName.WRENCH_TOPIC, force_limit=2.5)
+            ],
+        ),
+        NodeRoundTripCase(
+            RetareForceTorqueSensor,
+            lambda world: [
+                RetareForceTorqueSensor(retare_service=RosName.RETARE_SERVICE)
             ],
         ),
         NodeRoundTripCase(
@@ -203,6 +222,26 @@ def gripper_action_servers(rclpy_node: Node) -> Iterator[list[ActionServer]]:
     yield servers
     for server in servers:
         server.destroy()
+
+
+@pytest.fixture(autouse=True)
+def retare_service(rclpy_node: Node) -> Iterator[Service]:
+    """
+    :return: The re-tare service the re-tare node waits for before it is set up.
+    """
+    service = rclpy_node.create_service(
+        Trigger, RosName.RETARE_SERVICE, _retare_at_once
+    )
+    yield service
+    rclpy_node.destroy_service(service)
+
+
+def _retare_at_once(_: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
+    """
+    :return: A retare answered as applied at once.
+    """
+    response.success = True
+    return response
 
 
 def _finish_the_goal_at_once(action: type, goal: ServerGoalHandle) -> Any:
