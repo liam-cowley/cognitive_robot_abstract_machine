@@ -80,7 +80,8 @@ from cramph.node import StatechartNode
 from semantic_digital_twin.datastructures.definitions import GripperState, TorsoState
 from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
-    Human,
+    Cloth,
+    LaundryBasket,
     CuttingKnife,
     Door,
     Elevator,
@@ -95,6 +96,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
 from krrood_spatial_math.spatial_types import Pose, Pose2D
 from semantic_digital_twin.world import World
 from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
     RegionSpecification,
 )
 from semantic_digital_twin.specifications.connections import (
@@ -203,6 +205,21 @@ def _seat_region(world: World) -> Region:
         Scale(0.6, 0.6, 0.9),
         parent_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(x=1.5, y=2.0, z=0.9),
     ).spawn(world)
+
+
+def _laundry(world: World) -> Cloth:
+    """
+    :return: The laundry in a laundry basket, both added to ``world``.
+    """
+    with world.modify_world():
+        basket = LaundryBasket.create_with_new_body_in_world(
+            name="laundry_basket", world=world
+        )
+    body = BodySpecification(name="laundry").spawn(world, parent=basket.root)
+    with world.modify_world():
+        laundry = Cloth(root=body)
+        world.add_semantic_annotation(laundry)
+    return laundry
 
 
 # %% nodes of the cases
@@ -428,6 +445,14 @@ def _navigation_and_perception_cases() -> list[ActionRoundTripCase]:
                     robot=_robot(world), answered_by=PerceptionSource.WORLD_MODEL
                 )
             ],
+        ),
+        ActionRoundTripCase(
+            perception.LaundryBasketPerception,
+            lambda world: [perception.LaundryBasketPerception()],
+        ),
+        ActionRoundTripCase(
+            perception.LaundryGraspPerception,
+            lambda world: [perception.LaundryGraspPerception(laundry=_laundry(world))],
         ),
         ActionRoundTripCase(
             perception.RoboKudoQueryTask,

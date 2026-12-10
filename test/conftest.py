@@ -35,6 +35,13 @@ from .living_worlds import (
 )
 from .orm_interface_build import ORM_BUILD_OPTION, OrmBuild
 from .pytest_environment import PytestEnvironmentVariable
+from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Cloth,
+    LaundryBasket,
+)
+from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
+)
 
 try:
     from semantic_digital_twin.robots.garmi import Garmi
@@ -281,6 +288,32 @@ def mini_world() -> World:
         )
         world.add_connection(connection)
     return world
+
+
+@pytest.fixture
+def laundry_basket() -> LaundryBasket:
+    """
+    :return: A laundry basket in a world of its own.
+    """
+    world = World.create_with_root_body("root")
+    with world.modify_world():
+        return LaundryBasket.create_with_new_body_in_world(
+            name="laundry_basket", world=world
+        )
+
+
+@pytest.fixture
+def laundry(laundry_basket: LaundryBasket) -> Cloth:
+    """
+    :return: The laundry in the basket, a cloth without collision geometry hanging off
+        the basket.
+    """
+    world = laundry_basket._world
+    body = BodySpecification(name="laundry").spawn(world, parent=laundry_basket.root)
+    with world.modify_world():
+        cloth = Cloth(root=body)
+        world.add_semantic_annotation(cloth)
+    return cloth
 
 
 @pytest.fixture()
