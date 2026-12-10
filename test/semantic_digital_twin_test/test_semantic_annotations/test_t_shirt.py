@@ -11,7 +11,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from krrood.ormatic.data_access_objects.helper import to_dao
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix,
+    Point3,
+    RotationMatrix,
+)
 from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
     WorldEntityWithIDKwargsTracker,
 )
@@ -444,4 +448,75 @@ def test_a_t_shirt_keeps_its_landmarks_after_a_database_roundtrip(
     ):
         assert numpy.allclose(
             restored_position.position.to_np(), landmark_position.position.to_np()
+        )
+
+
+# %% grasping at landmarks
+
+
+@pytest.mark.parametrize("yaw", [0.0, 0.7], ids=["closing across", "closing turned"])
+def test_a_landmark_grasp_closes_past_the_landmark_turned_as_asked(
+    observed_t_shirt: TShirt, observation: list[TShirtLandmarkPosition], yaw: float
+) -> None:
+    """
+    A grasp at a landmark is turned as the plan asks and closes the pinch depth past the
+    landmark along its approach.
+    """
+    world = observed_t_shirt._world
+    orientation = RotationMatrix.from_rpy(
+        pitch=numpy.pi / 2, yaw=yaw, reference_frame=world.root
+    )
+
+    grasp = observed_t_shirt.landmark_grasp(
+        landmark=TShirtLandmark.LEFT_HEM, orientation=orientation
+    )
+
+    world_T_grasp = grasp.world_T_grasp.to_np()
+    approach = orientation.to_np()[:3, 0]
+    landmark = observed_position(observation, TShirtLandmark.LEFT_HEM).to_np()[:3]
+    assert numpy.allclose(
+        world_T_grasp[:3, 3], landmark + approach * observed_t_shirt.pinch_depth
+    )
+    assert numpy.allclose(world_T_grasp[:3, :3], orientation.to_np()[:3, :3])
+
+
+def test_a_landmark_grasp_is_placed_where_the_landmark_was_last_seen(
+    observed_t_shirt: TShirt,
+) -> None:
+    """
+    A grasp asked for after the landmark was seen elsewhere goes where it was seen last.
+    """
+    world = observed_t_shirt._world
+    moved_hem = Point3(-0.2, 0.3, 0.05, reference_frame=world.root)
+    with world.modify_world():
+        observed_t_shirt.merge_observation(
+            observation=[
+                TShirtLandmarkPosition(
+                    landmark=TShirtLandmark.LEFT_HEM, position=moved_hem
+                )
+            ]
+        )
+    orientation = RotationMatrix.from_rpy(
+        pitch=numpy.pi / 2, reference_frame=world.root
+    )
+
+    grasp = observed_t_shirt.landmark_grasp(
+        landmark=TShirtLandmark.LEFT_HEM, orientation=orientation
+    )
+
+    assert numpy.allclose(
+        grasp.world_T_grasp.to_np()[:3, 3],
+        moved_hem.to_np()[:3]
+        + orientation.to_np()[:3, 0] * observed_t_shirt.pinch_depth,
+    )
+
+
+def test_a_grasp_at_an_unknown_landmark_is_refused(t_shirt: TShirt) -> None:
+    """
+    A landmark nobody saw offers no grasp.
+    """
+    with pytest.raises(LandmarkPositionUnknown):
+        t_shirt.landmark_grasp(
+            landmark=TShirtLandmark.LEFT_HEM,
+            orientation=RotationMatrix(reference_frame=t_shirt._world.root),
         )

@@ -1430,9 +1430,24 @@ class Cloth(IsNonRigid, IsGraspable):
         world_T_pinch = world.transform(
             self.pinch_pose, world.root
         ).homogeneous_matrix @ HomogeneousTransformationMatrix.from_xyz_rpy(
-            x=self.pinch_depth, roll=math.pi if turned_about_approach else 0.0
+            roll=math.pi if turned_about_approach else 0.0
         )
-        return GraspCandidate(self, world.transform(world_T_pinch.pose, self.root))
+        return self.pinch_at(surface_pose=world_T_pinch.pose)
+
+    def pinch_at(self, *, surface_pose: Pose) -> GraspCandidate:
+        """
+        :param surface_pose: Where to pinch the cloth, on its surface, approached along
+            the pose's x-axis and closed along its y-axis.
+        :return: The grasp at `surface_pose`, moved :attr:`pinch_depth` along its
+            approach.
+        """
+        world = self._world
+        world_T_grasp = world.transform(
+            surface_pose, world.root
+        ).homogeneous_matrix @ HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=self.pinch_depth
+        )
+        return GraspCandidate(self, world.transform(world_T_grasp.pose, self.root))
 
     def default_grasp_candidates(self) -> list[GraspCandidate]:
         """
@@ -2195,7 +2210,8 @@ class TShirtLandmarkPosition:
 @dataclass(eq=False, kw_only=True)
 class TShirt(Cloth, IsPerceivable):
     """
-    A T-shirt, whose shape is known by where its landmarks lie.
+    A T-shirt, whose shape is known by where its landmarks lie, and which is taken hold
+    of at a landmark in any orientation a plan chooses.
 
     Its root body locates the T-shirt and does not follow the cloth; the landmarks do.
     Each of the methods changing the landmarks runs within a modification of the world.
@@ -2249,6 +2265,27 @@ class TShirt(Cloth, IsPerceivable):
                 landmark_position.landmark
             ),
         )
+
+    def landmark_grasp(
+        self, *, landmark: TShirtLandmark, orientation: RotationMatrix
+    ) -> GraspCandidate:
+        """
+        :param landmark: The landmark to take the T-shirt by.
+        :param orientation: How the grasp frame is turned: approached along its x-axis
+            and closed along its y-axis.
+        :return: The :meth:`pinch_at` where the landmark lies now, turned as
+            `orientation`.
+        :raises LandmarkPositionUnknown: If the position of the landmark is not known.
+        """
+        world = self._world
+        world_T_surface = HomogeneousTransformationMatrix.from_point_rotation_matrix(
+            point=world.transform(
+                self.landmark_position(landmark=landmark).position, world.root
+            ),
+            rotation_matrix=world.transform(orientation, world.root),
+            reference_frame=world.root,
+        )
+        return self.pinch_at(surface_pose=world_T_surface.pose)
 
     @synchronized_attribute_modification
     def hold_landmarks_near(
