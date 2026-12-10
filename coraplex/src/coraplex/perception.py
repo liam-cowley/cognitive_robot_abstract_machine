@@ -5,6 +5,7 @@ the interfaces and statechart task that perceive through the world or RoboKudo.
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -19,9 +20,12 @@ from cramph.data_types import ObservationStateValue
 from cramph.node import StatechartNode
 from giskardpy.motion_statechart.ros_context import RosContextExtension
 from krrood.adapters.json_serializer import SubclassJSONSerializer, from_json, to_json
+from krrood.patterns.called_positionally import called_positionally
 from rclpy.action import ActionClient
+from rclpy.action.client import ClientGoalHandle
 from rclpy.node import Node
-from rosidl_runtime_py.utilities import get_message
+from rclpy.task import Future
+from rosidl_runtime_py.utilities import get_action, get_message
 from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
     WorldEntityWithIDKwargsTracker,
 )
@@ -33,7 +37,6 @@ from semantic_digital_twin.semantic_annotations.mixins import (
 )
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
-    RotationMatrix,
 )
 from krrood_spatial_math.spatial_types import Pose, Point3
 from semantic_digital_twin.world import World
@@ -43,7 +46,9 @@ from semantic_digital_twin.world_description.geometry import (
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Chair,
+    Cloth,
     Human,
+    LaundryBasket,
 )
 from semantic_digital_twin.specifications.kinematic_structure_entities import (
     BodySpecification,
@@ -71,6 +76,8 @@ if TYPE_CHECKING:
     from geometry_msgs.msg import PoseStamped
     from robokudo_msgs.msg import ObjectDesignator
     from semantic_digital_twin.robots.robot_parts import Camera
+
+logger = logging.getLogger(__name__)
 
 ROBOKUDO_QUERY_ACTION_NAME = "robokudo/query"
 """
@@ -926,6 +933,13 @@ class CameraFrameCapture(ContextExtension):
     capture_frame: Callable[[], None]
     """Publish the camera frame for the next query."""
 
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        """
+        The camera belongs to the simulation rather than to the world, so a copy, such as
+        one rebound to a copy of the world, captures through the same camera.
+        """
+        return self
+
     @classmethod
     def capture_available_frame(cls, *, context: StatechartContext) -> None:
         """
@@ -939,7 +953,7 @@ class CameraFrameCapture(ContextExtension):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class RoboKudoQueryTask(SucceedsOnObservingTrue, FailsOnObservingFalse, StatechartNode):
+class RoboKudoQueryTask(SucceedsOnObservingTrue, FailsOnObservingFalse):
     """
     Statechart node that asks a running RoboKudo pipeline a query and keeps its answer.
 
@@ -986,3 +1000,395 @@ class RoboKudoQueryTask(SucceedsOnObservingTrue, FailsOnObservingFalse, Statecha
         if self.answer:
             return ObservationStateValue.TRUE
         return ObservationStateValue.FALSE
+
+
+# %% RoboKudo's doing-laundry engine
+
+
+class DoingLaundryInterface(StrEnum):
+    """
+    The names RoboKudo's doing-laundry engine is reached by, which have to match the ones
+    the engine declares.
+    """
+
+    QUERY_ACTION_TYPE = "robokudo_msgs/action/Query"
+    """
+    The action RoboKudo answers its queries over.
+    """
+
+    T_SHIRT_PILE_QUERY = "tshirt-pile"
+    """
+    The query after which the engine records a grasp on the laundry in a basket in the
+    world it shares, frame after frame until the query is canceled.
+    """
+
+    FIND_BASKET_QUERY = "find-basket"
+    """
+    The query the engine answers once with the pose of each laundry basket in view,
+    recording each basket in the world it shares.
+    """
+
+
+@dataclass(kw_only=True)
+class DoingLaundryQuery:
+    """
+    A query to RoboKudo's doing-laundry engine, sent over the engine's query action and
+    followed until the engine ended it.
+    """
+
+    query: DoingLaundryInterface
+    """
+    The query sent.
+    """
+
+    action_client: ActionClient
+    """
+    The client the query is sent with.
+    """
+
+    goal_handle: ClientGoalHandle | None = field(init=False, default=None)
+    """
+    The query's goal, None until the engine responded to it.
+    """
+
+    result: Future | None = field(init=False, default=None)
+    """
+    The result the query ends with, None until the engine accepted it.
+    """
+
+    @classmethod
+    def connect(
+        cls,
+        *,
+        query: DoingLaundryInterface,
+        ros_context: RosContextExtension,
+        server_timeout: timedelta,
+    ) -> Self:
+        """
+        :param query: The query to send.
+        :param ros_context: The ROS access the query goes through.
+        :param server_timeout: How long to wait for the engine's query action.
+        :return: The query, ready to be sent.
+        :raises PerceptionSourceUnavailable: If the engine's query action is not served
+            within `server_timeout`.
+        """
+        action_client = ros_context.get_or_create_action_client(
+            message_type=get_action(DoingLaundryInterface.QUERY_ACTION_TYPE),
+            action_topic=ROBOKUDO_QUERY_ACTION_NAME,
+        )
+        if not action_client.wait_for_server(
+            timeout_sec=server_timeout.total_seconds()
+        ):
+            raise PerceptionSourceUnavailable(action_name=ROBOKUDO_QUERY_ACTION_NAME)
+        return cls(query=query, action_client=action_client)
+
+    @property
+    def was_rejected(self) -> bool:
+        """
+        Whether the engine responded to the query by rejecting it.
+        """
+        return self.goal_handle is not None and not self.goal_handle.accepted
+
+    @property
+    def has_ended(self) -> bool:
+        """
+        Whether the engine accepted the query and has ended it since.
+        """
+        return self.result is not None and self.result.done()
+
+    def send(self) -> None:
+        """
+        Send the query, forgetting how an earlier one went.
+        """
+        self.goal_handle = None
+        self.result = None
+        self.action_client.send_goal_async(
+            get_action(DoingLaundryInterface.QUERY_ACTION_TYPE).Goal(query=self.query)
+        ).add_done_callback(self._keep_goal_handle)
+
+    def cancel(self) -> None:
+        """
+        Cancel the query, if the engine accepted it.
+        """
+        if self.goal_handle is not None and self.goal_handle.accepted:
+            self.goal_handle.cancel_goal_async()
+
+    @called_positionally
+    def _keep_goal_handle(self, goal_response: Future) -> None:
+        """
+        :param goal_response: The engine's response to the query.
+        """
+        goal_handle = goal_response.result()
+        if goal_handle.accepted:
+            self.result = goal_handle.get_result_async()
+        self.goal_handle = goal_handle
+
+
+# %% finding the laundry basket
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class LaundryBasketPerception(SucceedsOnObservingTrue, FailsOnObservingFalse):
+    """
+    Statechart node that asks RoboKudo's doing-laundry engine for the laundry baskets in
+    view, which the engine records in the world it shares, and finds the recorded basket
+    at the one seen closest to the robot, the only basket the robot drives to. Unless it
+    :attr:`waits_for_recorded_basket`, the engine's answer alone is the result.
+
+    .. note::
+       The engine's world updates may arrive after its answer, so the node waits until
+       the world holds a basket where the closest one was seen.
+    """
+
+    server_timeout: timedelta = field(default=timedelta(seconds=10))
+    """
+    How long to wait for RoboKudo's query action before giving up.
+    """
+
+    recorded_basket_tolerance: float = 0.1
+    """
+    How far, in metres, the basket the engine recorded may lie from where it reported
+    seeing it, since it updates the recorded basket with every frame after its answer.
+    """
+
+    waits_for_recorded_basket: bool = True
+    """
+    Whether the node finds the basket the engine recorded at :attr:`seen_basket_pose`;
+    otherwise it observes true once the engine answered, leaving :attr:`found_basket`
+    None.
+    """
+
+    seen_basket_pose: Pose | None = field(init=False, default=None)
+    """
+    The pose the engine answered with for the basket it saw closest to the robot,
+    relative to the world's root, None until it answered.
+    """
+
+    found_basket: LaundryBasket | None = field(init=False, default=None)
+    """
+    The basket the engine recorded where it saw the basket closest to the robot, None
+    until found.
+    """
+
+    _query: DoingLaundryQuery | None = field(init=False, default=None, repr=False)
+    """
+    The find-basket query, connected when the node first sends it.
+    """
+
+    _query_due: bool = field(init=False, default=False, repr=False)
+    """
+    Whether the node started since it last sent its query.
+    """
+
+    @classproperty
+    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        """
+        :attr:`StatechartNode.required_context_extensions` and the ROS access the query
+        goes through.
+        """
+        return super().required_context_extensions + (RosContextExtension,)
+
+    def on_start(self) -> None:
+        """
+        :meth:`StatechartNode.on_start`, due to send the query on its next tick and
+        forgetting the basket an earlier start found.
+        """
+        self._query_due = True
+        self.seen_basket_pose = None
+        self.found_basket = None
+
+    def on_tick(self) -> ObservationStateValue | None:
+        """
+        :meth:`StatechartNode.on_tick`, sending the query once started, publishing a
+        camera frame on every later tick, and observing true once the basket was found
+        and false once the query ended without a basket in view.
+
+        :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
+            within :attr:`server_timeout`.
+        """
+        if self._query_due:
+            if self._query is None:
+                self._query = DoingLaundryQuery.connect(
+                    query=DoingLaundryInterface.FIND_BASKET_QUERY,
+                    ros_context=self.context.require_extension(
+                        extension_type=RosContextExtension
+                    ),
+                    server_timeout=self.server_timeout,
+                )
+            self._query.send()
+            self._query_due = False
+            return None
+        CameraFrameCapture.capture_available_frame(context=self.context)
+        if self._query.was_rejected:
+            logger.warning("RoboKudo rejected the find-basket query.")
+            return ObservationStateValue.FALSE
+        if not self._query.has_ended:
+            return None
+        world = self.context.world
+        designators = self._query.result.result().result.res
+        seen_poses = [
+            world.transform(
+                RoboKudoQuerying.pose_in(world, designator.pose[0]), world.root
+            )
+            for designator in designators
+            if designator.pose
+        ]
+        if not seen_poses:
+            logger.warning(
+                f"RoboKudo reported {len(designators)} object(s) for the find-basket "
+                f"query, none of them with a pose."
+            )
+            return ObservationStateValue.FALSE
+        robot_position = world.get_semantic_annotations_by_type(AbstractRobot)[
+            0
+        ].root.global_pose.position
+        self.seen_basket_pose = min(
+            seen_poses,
+            key=lambda pose: float(pose.position.euclidean_distance(robot_position)),
+        )
+        closest_seen_position = self.seen_basket_pose.position
+        if not self.waits_for_recorded_basket:
+            logger.info(
+                f"RoboKudo saw the basket at x={float(closest_seen_position.x):.2f} "
+                f"y={float(closest_seen_position.y):.2f} "
+                f"z={float(closest_seen_position.z):.2f} in {world.root.name}."
+            )
+            return ObservationStateValue.TRUE
+        recorded_baskets = world.get_semantic_annotations_by_type(LaundryBasket)
+        baskets_at_closest_seen_position = [
+            basket
+            for basket in recorded_baskets
+            if float(
+                basket.root.global_pose.position.euclidean_distance(
+                    closest_seen_position
+                )
+            )
+            <= self.recorded_basket_tolerance
+        ]
+        if not baskets_at_closest_seen_position:
+            return None
+        self.found_basket = min(
+            baskets_at_closest_seen_position,
+            key=lambda basket: float(
+                basket.root.global_pose.position.euclidean_distance(
+                    closest_seen_position
+                )
+            ),
+        )
+        basket_pose = self.found_basket.root.global_pose
+        logger.info(
+            f"RoboKudo found the basket {self.found_basket.name} at "
+            f"x={float(basket_pose.x):.2f} y={float(basket_pose.y):.2f} "
+            f"z={float(basket_pose.z):.2f} in {world.root.name}."
+        )
+        return ObservationStateValue.TRUE
+
+
+# %% the grasp on the laundry in a basket
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class LaundryGraspPerception(SucceedsOnObservingTrue, FailsOnObservingFalse):
+    """
+    Statechart node that asks RoboKudo's doing-laundry engine where to take hold of the
+    laundry in a basket and observes the first pinch the engine records on the laundry
+    in the world it shares after the query. Ending the node cancels the query.
+    """
+
+    laundry: Cloth
+    """
+    The laundry to take hold of, such as the
+    :attr:`~semantic_digital_twin.semantic_annotations.semantic_annotations.LaundryBasket.laundry`
+    of a basket the engine recorded.
+    """
+
+    server_timeout: timedelta = field(default=timedelta(seconds=10))
+    """
+    How long to wait for RoboKudo's query action before giving up.
+    """
+
+    _query: DoingLaundryQuery | None = field(init=False, default=None, repr=False)
+    """
+    The T-shirt pile query, connected when the node first sends it.
+    """
+
+    _query_due: bool = field(init=False, default=False, repr=False)
+    """
+    Whether the node started since it last sent its query.
+    """
+
+    _pinch_before_query: Pose | None = field(init=False, default=None, repr=False)
+    """
+    The pinch the laundry held when the query was sent, which the engine has to replace.
+    """
+
+    @classproperty
+    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        """
+        :attr:`StatechartNode.required_context_extensions` and the ROS access the query
+        goes through.
+        """
+        return super().required_context_extensions + (RosContextExtension,)
+
+    def on_start(self) -> None:
+        """
+        :meth:`StatechartNode.on_start`, due to send the query on its next tick.
+        """
+        self._query_due = True
+
+    def _send_query(self) -> None:
+        """
+        Send the query, connected to RoboKudo's query action the first time, and remember
+        the pinch the laundry holds before it.
+
+        :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
+            within :attr:`server_timeout`.
+        """
+        if self._query is None:
+            self._query = DoingLaundryQuery.connect(
+                query=DoingLaundryInterface.T_SHIRT_PILE_QUERY,
+                ros_context=self.context.require_extension(
+                    extension_type=RosContextExtension
+                ),
+                server_timeout=self.server_timeout,
+            )
+        self._pinch_before_query = self.laundry.pinch_pose
+        self._query.send()
+        self._query_due = False
+
+    def on_tick(self) -> ObservationStateValue | None:
+        """
+        :meth:`StatechartNode.on_tick`, sending the query once started, publishing a
+        camera frame on every later tick, and observing true once the engine recorded a
+        pinch on the laundry and false once the query ended without one.
+
+        :raises PerceptionSourceUnavailable: If RoboKudo's query action is not served
+            within :attr:`server_timeout`.
+        """
+        if self._query_due:
+            self._send_query()
+            return None
+        CameraFrameCapture.capture_available_frame(context=self.context)
+        pinch = self.laundry.pinch_pose
+        if pinch is not None and pinch is not self._pinch_before_query:
+            world = self.context.world
+            world_T_pinch = world.transform(pinch, world.root)
+            logger.info(
+                f"RoboKudo recorded a pinch on the laundry at "
+                f"x={float(world_T_pinch.x):.2f} y={float(world_T_pinch.y):.2f} "
+                f"z={float(world_T_pinch.z):.2f} in {world.root.name}."
+            )
+            return ObservationStateValue.TRUE
+        if self._query.was_rejected or self._query.has_ended:
+            logger.warning(
+                "RoboKudo ended the T-shirt pile query without recording a pinch."
+            )
+            return ObservationStateValue.FALSE
+        return None
+
+    def on_end(self) -> None:
+        """
+        :meth:`StatechartNode.on_end`, canceling the query, which the engine otherwise
+        streams until a newer query arrives.
+        """
+        self._query.cancel()

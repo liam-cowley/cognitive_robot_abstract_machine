@@ -4,7 +4,6 @@ Tests for the laundry basket annotation and the laundry it holds.
 
 from __future__ import annotations
 
-import pytest
 
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.semantic_annotations.mixins import IsPerceivable
@@ -16,36 +15,6 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
 from semantic_digital_twin.specifications.kinematic_structure_entities import (
     BodySpecification,
 )
-from semantic_digital_twin.world import World
-
-# %% fixtures
-
-
-@pytest.fixture
-def laundry_basket() -> LaundryBasket:
-    """
-    :return: A laundry basket in a world of its own.
-    """
-    world = World.create_with_root_body("root")
-    with world.modify_world():
-        return LaundryBasket.create_with_new_body_in_world(
-            name="laundry_basket", world=world
-        )
-
-
-@pytest.fixture
-def laundry(laundry_basket: LaundryBasket) -> Cloth:
-    """
-    :return: The laundry in the basket, a cloth without collision geometry hanging off
-        the basket.
-    """
-    world = laundry_basket._world
-    body = BodySpecification(name="laundry").spawn(world, parent=laundry_basket.root)
-    with world.modify_world():
-        cloth = Cloth(root=body)
-        world.add_semantic_annotation(cloth)
-    return cloth
-
 
 # %% what a laundry basket is
 

@@ -71,7 +71,10 @@ from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
 from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer
+from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Cloth,
+    Drawer,
+)
 from krrood_spatial_math.spatial_types import Pose, Pose2D
 from coraplex.plans.context_extensions import RobotAccess
 from cramph.context import StatechartContext
@@ -473,15 +476,11 @@ class ParkArmsBeforeFirstAction(SequentialInsertion[Action]):
 @dataclass
 class CloseFingersToObjectWidth(PlanTransformation[GraspingAction]):
     """
-    Closes a grasp onto the width of the object it takes hold of, instead of shutting
-    the gripper onto it, where the object pushes back.
+    Closes a grasp onto the width of the object it takes hold of.
 
-    Shutting the gripper all the way onto an object that is not centred between the
-    fingers wedges it sideways instead of holding it, so a robot whose grasp holds by
-    contact alone meets the object at its own width, measured on the object. A gripper
-    whose fingers are not modelled like the real ones keeps shutting, since a width
-    reached on its model need not hold on the real gripper, and so does a gripper the
-    grasp does not move by goals for its fingers.
+    Shutting onto an off-centre object instead wedges it sideways. Only finger goals of
+    a two-finger gripper modelled like the real one, on an object with collision
+    geometry other than cloth, which has no width of its own, are closed onto the width.
     """
 
     squeeze: float = 0.0
@@ -497,6 +496,7 @@ class CloseFingersToObjectWidth(PlanTransformation[GraspingAction]):
             and gripper.fingers_are_modelled_like_the_real_ones
             and issubclass(plan_node.gripper_goal_type, MoveFingers)
             and plan_node.grasp_candidate.graspable.root.has_collision()
+            and not isinstance(plan_node.grasp_candidate.graspable, Cloth)
         )
 
     def apply(self, plan_node: GraspingAction) -> None:
