@@ -65,7 +65,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
 )
 from semantic_digital_twin.world import World
 
-from .dataset.laundry_basket_on_floor import LaundryBasketScene
+from ..dataset.laundry_basket_on_floor import LaundryBasketScene
 
 from .test_laundry_pickup import basket, cas, scene  # noqa: F401 - shared fixtures
 

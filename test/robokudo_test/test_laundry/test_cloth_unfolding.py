@@ -41,7 +41,7 @@ from robokudo.types.cloth import (
 from robokudo.types.cv import Point2D, Rect
 from robokudo.types.scene import ObjectHypothesis
 
-from .dataset.cloth_on_table import ClothOnTableScene
+from ..dataset.cloth_on_table import ClothOnTableScene
 
 pytestmark = pytest.mark.usefixtures("annotator_output_buffer")
 

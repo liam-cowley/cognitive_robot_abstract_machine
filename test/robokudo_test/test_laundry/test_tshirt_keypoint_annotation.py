@@ -58,7 +58,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.cloth import Side, TShirtKeypoint
 
-from .dataset.cloth_on_table import ClothOnTableScene
+from ..dataset.cloth_on_table import ClothOnTableScene
 from .test_cloth_unfolding import place_in_pipeline, update_in_pipeline
 
 pytestmark = pytest.mark.usefixtures("annotator_output_buffer")

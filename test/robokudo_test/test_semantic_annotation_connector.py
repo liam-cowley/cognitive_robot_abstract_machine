@@ -21,7 +21,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
 from semantic_digital_twin.world import World
 
 from .dataset.laundry_basket_on_floor import LaundryBasketScene
-from .test_cloth_unfolding import update_in_pipeline
+from .test_laundry.test_cloth_unfolding import update_in_pipeline
 
 pytestmark = pytest.mark.usefixtures("annotator_output_buffer")
 

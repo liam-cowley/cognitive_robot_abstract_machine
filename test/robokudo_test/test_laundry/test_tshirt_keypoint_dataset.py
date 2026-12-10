@@ -61,7 +61,7 @@ from robokudo.datasets.tshirt_keypoints.scene import (
 )
 from semantic_digital_twin.world_description.cloth import Side, TShirtKeypoint
 
-from .dataset.flat_tshirt_garment import FlatTShirtGarment
+from ..dataset.flat_tshirt_garment import FlatTShirtGarment
 
 # %% fixtures
 

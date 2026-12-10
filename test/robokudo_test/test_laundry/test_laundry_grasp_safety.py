@@ -21,7 +21,7 @@ from robokudo.types.laundry import BasketFootprint
 from robokudo.types.scene import ObjectHypothesis
 from semantic_digital_twin.datastructures.camera_resolution import CameraResolution
 
-from .dataset.laundry_basket_on_floor import LaundryBasketScene
+from ..dataset.laundry_basket_on_floor import LaundryBasketScene
 from .test_cloth_unfolding import update_in_pipeline
 from .test_laundry_pickup import (
     basket,

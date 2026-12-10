@@ -20,7 +20,7 @@ from robokudo.cas import CAS, CASViews
 from robokudo.identifier import BBIdentifier
 
 from .dataset.waiting_query_server import WaitingQueryServer
-from .test_cloth_unfolding import update_in_pipeline
+from .test_laundry.test_cloth_unfolding import update_in_pipeline
 
 pytestmark = pytest.mark.usefixtures("annotator_output_buffer")
 
