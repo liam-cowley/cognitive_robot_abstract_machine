@@ -27,6 +27,8 @@ from robokudo.types.tf import Pose
 if TYPE_CHECKING:
     import numpy.typing as npt
 
+    from semantic_digital_twin.datastructures.camera_resolution import CameraResolution
+
 
 @dataclass(kw_only=True)
 class Point2D(Type):
@@ -194,6 +196,24 @@ class ImageROI(Type):
             inside_left - left : inside_right - left,
         ]
         return mask
+
+    def place_mask(
+        self, *, image_resolution: CameraResolution
+    ) -> npt.NDArray[np.uint8]:
+        """
+        Place the region's mask at its position in a full-size image.
+
+        The region must have a mask covering the part of the region inside the image.
+
+        :param image_resolution: The dimensions of the original image.
+        :return: The mask in image coordinates, with zero outside the region.
+        """
+        image_mask = np.zeros(
+            (image_resolution.height, image_resolution.width), dtype=np.uint8
+        )
+        left, top, right, bottom = self.roi.get_corner_points()
+        image_mask[max(top, 0) : bottom, max(left, 0) : right] = self.mask
+        return image_mask
 
 
 @dataclass(kw_only=True)

@@ -9,7 +9,7 @@ from enum import StrEnum
 from functools import partial
 
 import pytest
-from control_msgs.action import ParallelGripperCommand
+from control_msgs.action import FollowJointTrajectory, ParallelGripperCommand
 from geometry_msgs.msg import WrenchStamped
 from griplink_interfaces.action import Flexgrip, Grip
 from nav2_msgs.action import NavigateToPose
@@ -39,6 +39,9 @@ from giskardpy.motion_statechart.ros2_nodes.griplink import (
 )
 from giskardpy.motion_statechart.ros2_nodes.action_servers import (
     NavigateActionServerTask,
+)
+from giskardpy.motion_statechart.ros2_nodes.hsr_gripper import (
+    HSRBGripperTrajectoryTask,
 )
 from giskardpy.motion_statechart.ros2_nodes.robotiq import (
     RobotiqGripperActionServerTask,
@@ -74,6 +77,7 @@ class RosName(StrEnum):
     GRIP_ACTION = "grip"
     FLEXGRIP_ACTION = "flexgrip"
     ROBOTIQ_GRIPPER_ACTION = "robotiq_gripper"
+    HSRB_GRIPPER_TRAJECTORY_ACTION = "hsrb_gripper_trajectory"
 
 
 def _cases() -> list[NodeRoundTripCase]:
@@ -152,6 +156,15 @@ def _cases() -> list[NodeRoundTripCase]:
                 )
             ],
         ),
+        NodeRoundTripCase(
+            HSRBGripperTrajectoryTask,
+            lambda world: [
+                HSRBGripperTrajectoryTask(
+                    action_topic=RosName.HSRB_GRIPPER_TRAJECTORY_ACTION,
+                    target_position=0.5,
+                )
+            ],
+        ),
     ]
 
 
@@ -203,6 +216,7 @@ def gripper_action_servers(rclpy_node: Node) -> Iterator[list[ActionServer]]:
             (Grip, RosName.GRIP_ACTION),
             (Flexgrip, RosName.FLEXGRIP_ACTION),
             (ParallelGripperCommand, RosName.ROBOTIQ_GRIPPER_ACTION),
+            (FollowJointTrajectory, RosName.HSRB_GRIPPER_TRAJECTORY_ACTION),
         )
     ]
     yield servers
