@@ -68,6 +68,8 @@ from krrood.entity_query_language.core.variable import (
 from krrood.entity_query_language.factories import a, variable
 from krrood.entity_query_language.query.match import Match
 from krrood.patterns.subclass_safe_generic import SubClassSafeGeneric
+from semantic_digital_twin.collision_checking.collision_matrix import CollisionCheck
+from semantic_digital_twin.collision_checking.collision_rules import AllowCollisionRule
 from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.reasoning.predicates import InsideOf
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
@@ -75,6 +77,7 @@ from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
 from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
+from semantic_digital_twin.world_description.world_entity import Body
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
     Drawer,
@@ -85,8 +88,8 @@ from cramph.context import StatechartContext
 
 if TYPE_CHECKING:
     from semantic_digital_twin.adapters.multi_sim import MujocoSim
+    from semantic_digital_twin.robots.robot_parts import EndEffector
     from semantic_digital_twin.world import World
-    from semantic_digital_twin.world_description.world_entity import Body
 
 
 # %% perceiving before a grasp
@@ -647,6 +650,161 @@ class LetContactCarryTheBodies(ConfigurationTransformation[ReattachesBranches]):
 
     def apply(self, plan_node: ReattachesBranches) -> None:
         plan_node.reattaches_in_world_model = False
+
+
+# %% touching what a gripper took hold of in physics
+
+
+@dataclass(kw_only=True)
+class AllowCollisionWithGraspedBody(AllowCollisionRule):
+    """
+    Allows collisions between a body an end effector took hold of and the bodies of that
+    end effector and of the wrist it is mounted on, while contact, not the world model,
+    carries that body.
+    """
+
+    end_effector: EndEffector
+    """
+    The end effector holding the body.
+    """
+
+    grasped_body: Body
+    """
+    The body it took hold of.
+    """
+
+    def _update(self, world: World) -> None:
+        wrist = self.end_effector.root.parent_kinematic_structure_entity
+        self.allowed_collision_pairs = {
+            CollisionCheck.create_for_bodies_with_collision(
+                body_a=self.grasped_body, body_b=entity
+            )
+            for entity in world.get_kinematic_structure_entities_of_branch(wrist)
+            if isinstance(entity, Body)
+            and entity.has_collision()
+            and entity != self.grasped_body
+        }
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class GraspedBodyContactAllowance(SucceedsOnObservingTrue, StatechartNode):
+    """
+    Statechart node that puts an :class:`AllowCollisionWithGraspedBody` in force, which
+    a :class:`GraspedBodyContactWithdrawal` of the same end effector takes out again.
+    """
+
+    end_effector: EndEffector
+    """
+    The end effector that took hold of the body.
+    """
+
+    grasped_body: Body
+    """
+    The body it took hold of.
+    """
+
+    def on_tick(self) -> ObservationStateValue:
+        """
+        :meth:`StatechartNode.on_tick`, putting the allowance in force and observing
+        true.
+        """
+        self.end_effector._world.collision_manager.put_temporary_rules_in_force(
+            [
+                AllowCollisionWithGraspedBody(
+                    end_effector=self.end_effector, grasped_body=self.grasped_body
+                )
+            ]
+        )
+        return ObservationStateValue.TRUE
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class GraspedBodyContactWithdrawal(SucceedsOnObservingTrue, StatechartNode):
+    """
+    Statechart node that takes every :class:`AllowCollisionWithGraspedBody` of an end
+    effector out of force, so it is kept away from what it let go of.
+    """
+
+    end_effector: EndEffector
+    """
+    The end effector that let go.
+    """
+
+    def on_tick(self) -> ObservationStateValue:
+        """
+        :meth:`StatechartNode.on_tick`, taking the allowances out of force and observing
+        true.
+        """
+        collision_manager = self.end_effector._world.collision_manager
+        collision_manager.take_temporary_rules_out_of_force(
+            [
+                rule
+                for rule in collision_manager.temporary_rules
+                if isinstance(rule, AllowCollisionWithGraspedBody)
+                and rule.end_effector == self.end_effector
+            ]
+        )
+        return ObservationStateValue.TRUE
+
+
+@dataclass(kw_only=True)
+class LetTheGripperTouchWhatItTakes(SequentialInsertion[GraspingAction]):
+    """
+    Allows a gripper to touch what it closed on right after closing, where a running
+    physics carries the object by contact instead of the world model holding it below
+    the tool frame, see :class:`LetContactCarryTheBodies`.
+    """
+
+    @property
+    def position(self) -> InsertionPosition:
+        return InsertionPosition.AFTER
+
+    @called_positionally
+    def is_applicable(self, plan_node: GraspingAction) -> bool:
+        return plan_node.grasp_candidate.graspable.root.has_collision()
+
+    @called_positionally
+    def anchor(self, plan_node: GraspingAction) -> StatechartNode:
+        return plan_node
+
+    @called_positionally
+    def nodes_to_insert(self, plan_node: GraspingAction) -> list[StatechartNode]:
+        return [
+            GraspedBodyContactAllowance(
+                end_effector=plan_node.arm.end_effector,
+                grasped_body=plan_node.grasp_candidate.graspable.root,
+            )
+        ]
+
+
+@dataclass(kw_only=True)
+class KeepTheGripperAwayFromWhatItLetsGo(SequentialInsertion[SetGripperAction]):
+    """
+    Withdraws what :class:`LetTheGripperTouchWhatItTakes` allowed a gripper right after
+    it opened.
+    """
+
+    @property
+    def position(self) -> InsertionPosition:
+        return InsertionPosition.AFTER
+
+    @called_positionally
+    def is_applicable(self, plan_node: SetGripperAction) -> bool:
+        return (
+            plan_node.gripper_configuration.joint_state.state_type == GripperState.OPEN
+        )
+
+    @called_positionally
+    def anchor(self, plan_node: SetGripperAction) -> StatechartNode:
+        return plan_node
+
+    @called_positionally
+    def nodes_to_insert(self, plan_node: SetGripperAction) -> list[StatechartNode]:
+        return [
+            GraspedBodyContactWithdrawal(
+                end_effector=plan_node.gripper_configuration.end_effector
+            )
+        ]
 
 
 # %% holding what a gripper took hold of in physics

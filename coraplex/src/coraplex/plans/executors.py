@@ -39,7 +39,9 @@ from coraplex.robot_plans.actions.core.navigation import DrivesBase
 from coraplex.robot_plans.plan_transformations import (
     CloseFingersToObjectWidth,
     DetectWithRoboKudo,
+    KeepTheGripperAwayFromWhatItLetsGo,
     LetContactCarryTheBodies,
+    LetTheGripperTouchWhatItTakes,
     WriteTheOdometryInsteadOfCommandingAPose,
 )
 from coraplex.robot_plans.robot_specific_plan_transformations import (
@@ -574,7 +576,11 @@ class PhysicallySimulatedPlanExecutor(SimulatedPlanExecutor):
     """
 
     plan_adaptations: list[PlanTransformation] = field(
-        default_factory=lambda: [LetContactCarryTheBodies()],
+        default_factory=lambda: [
+            LetContactCarryTheBodies(),
+            LetTheGripperTouchWhatItTakes(),
+            KeepTheGripperAwayFromWhatItLetsGo(),
+        ],
         kw_only=True,
     )
     """

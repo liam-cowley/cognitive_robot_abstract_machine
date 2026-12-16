@@ -82,6 +82,9 @@ from semantic_digital_twin.predefined_maps.kitchen_environment import (
 )
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
+from semantic_digital_twin.collision_checking.collision_rules import (
+    AllowCollisionBetweenGroups,
+)
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
     Desk,
@@ -870,8 +873,9 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     def acquire_world(self) -> World:
         """
-        :meth:`RobotDemonstration.acquire_world`, which a simulated run with perception
-        serves to RoboKudo.
+        :meth:`RobotDemonstration.acquire_world`, with the robot's base allowed to touch
+        the basket and the clothes, so it comes close enough for the arm to reach into
+        the basket. A simulated run with perception serves the world to RoboKudo.
         """
         world = super().acquire_world()
         if self.is_simulated and self.perceives_with_robokudo:
@@ -879,6 +883,21 @@ class LaundryBasketDemonstration(RobotDemonstration):
                 node=self.ros_node, _world=world, defer_incoming_updates=True
             )
             self.world_server = FetchWorldServer(node=self.ros_node, world=world)
+        [robot] = world.get_semantic_annotations_by_type(HSRB)
+        with world.modify_world():
+            world.collision_manager.add_ignore_collision_rule(
+                AllowCollisionBetweenGroups(
+                    body_group_a=robot.base_bodies,
+                    body_group_b=[
+                        body
+                        for annotation in [
+                            *world.get_semantic_annotations_by_type(LaundryBasket),
+                            *world.get_semantic_annotations_by_type(Cloth),
+                        ]
+                        for body in annotation.bodies_with_collision
+                    ],
+                )
+            )
         return world
 
     @called_positionally

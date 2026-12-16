@@ -59,6 +59,8 @@ from coraplex.robot_plans.plan_transformations import (
     ParkArmsAroundPickAndPlaceSteps,
     ParkArmsBeforeFirstAction,
     ReleaseWhatTheGripperLetsGo,
+    GraspedBodyContactAllowance,
+    GraspedBodyContactWithdrawal,
     SimulationWeld,
     SimulationWeldRelease,
     WeldWhatTheGripperTakes,
@@ -1825,6 +1827,94 @@ def test_an_object_without_collision_is_still_held_by_shutting_the_gripper(
 
     assert width_actions_of(plan) == []
     assert len(shutting_goals_of(plan)) == 1
+
+
+# %% touching what the gripper took hold of in physics
+
+
+def bodies_checked_against(world: World, body: Body) -> set[Body]:
+    """
+    :return: The bodies the collision matrix of `world` checks `body` against.
+    """
+    return {
+        other
+        for check in world.collision_manager.collision_matrix.collision_checks
+        if body in (check.body_a, check.body_b)
+        for other in (check.body_a, check.body_b)
+        if other is not body
+    }
+
+
+def test_the_gripper_may_touch_what_it_took_hold_of_until_it_lets_go(
+    hsr_apartment_context,
+):
+    """
+    A body a gripper took hold of in physics stays where contact holds it in the world
+    model, so the gripper and the wrist it is mounted on may touch it from the grasp
+    until it lets go, and are kept away from it again afterwards.
+    """
+    world, view, extensions = hsr_apartment_context
+    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    end_effector = view.end_effector
+    wrist = end_effector.root.parent_kinematic_structure_entity
+    wrist_and_gripper = {
+        entity
+        for entity in world.get_kinematic_structure_entities_of_branch(wrist)
+        if isinstance(entity, Body) and entity.has_collision()
+    }
+    world.collision_manager.update_collision_matrix()
+    checked_before_the_grasp = bodies_checked_against(world, milk.root)
+    assert checked_before_the_grasp & (
+        wrist_and_gripper - set(end_effector.bodies_with_collision)
+    )
+
+    GraspedBodyContactAllowance(
+        end_effector=end_effector, grasped_body=milk.root
+    ).on_tick()
+    checked_while_held = bodies_checked_against(world, milk.root)
+    GraspedBodyContactWithdrawal(end_effector=end_effector).on_tick()
+
+    assert checked_while_held == checked_before_the_grasp - wrist_and_gripper
+    assert bodies_checked_against(world, milk.root) == checked_before_the_grasp
+
+
+def test_in_physics_contact_with_what_the_gripper_takes_is_allowed_until_it_opens(
+    pr2_apartment_context,
+):
+    """
+    Performed in physics, a pick-up allows the gripper to touch the object right after
+    the grasp, and opening the gripper withdraws that allowance right after it opened.
+    """
+    world, view, extensions = pr2_apartment_context
+    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    end_effector = view.right_arm.end_effector
+    opening = SetGripperAction(
+        gripper_configuration=end_effector.default_configuration(GripperState.OPEN)
+    )
+    pick_up = pick_up_action(milk, view.right_arm)
+
+    plan = rewritten(
+        Sequence(nodes=[pick_up, opening]),
+        extensions,
+        executor_for=physically_simulated_executor,
+    )
+
+    pick_up_steps = steps_of(pick_up)
+    [grasp_index] = [
+        index
+        for index, step in enumerate(pick_up_steps)
+        if isinstance(step, GraspingAction)
+    ]
+    allowance = pick_up_steps[grasp_index + 1]
+    assert isinstance(allowance, GraspedBodyContactAllowance)
+    assert (allowance.end_effector, allowance.grasped_body) == (
+        end_effector,
+        milk.root,
+    )
+    [taken, opened, withdrawal] = steps_of(plan)
+    assert (taken, opened) == (pick_up, opening)
+    assert isinstance(withdrawal, GraspedBodyContactWithdrawal)
+    assert withdrawal.end_effector == end_effector
 
 
 # %% welding what the gripper took hold of

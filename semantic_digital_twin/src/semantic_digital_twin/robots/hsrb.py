@@ -74,6 +74,7 @@ from semantic_digital_twin.world_description.connections import (
     OmniDrive,
 )
 from semantic_digital_twin.world_description.world_entity import (
+    Body,
     KinematicStructureEntity,
 )
 
@@ -796,10 +797,7 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
         self._world.collision_manager.add_ignore_collision_rule(
             SelfCollisionMatrixRule.from_collision_srdf(srdf_path, self._world)
         )
-        base_bodies = [
-            self._world.get_body_in_branch_by_name(self.root, base_body)
-            for base_body in HSRBBaseBody
-        ]
+        base_bodies = self.base_bodies
         self._world.collision_manager.add_ignore_collision_rule(
             AllowCollisionWithFloors(bodies_touching_floors=base_bodies)
         )
@@ -849,6 +847,16 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
     def _setup_velocity_limits(self):
         vel_limits = defaultdict(lambda: 1.0)
         self.tighten_dof_velocity_limits_of_1dof_connections(new_limits=vel_limits)
+
+    @property
+    def base_bodies(self) -> list[Body]:
+        """
+        The bodies the base is made of, see :class:`HSRBBaseBody`.
+        """
+        return [
+            self._world.get_body_in_branch_by_name(self.root, base_body)
+            for base_body in HSRBBaseBody
+        ]
 
     @property
     def end_effector(self) -> HSRBGripper:
