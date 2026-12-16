@@ -1,8 +1,9 @@
 """
 The HSR searches the floor in front of the washing machine for the laundry basket, lifts
 a T-shirt out of it and drops it on the desk beside the washing machine. Simulate it with
-``python demo.py``; on the real HSR, with its Giskard and the engine running, start the
-wrist's wrench compensation from the repository and the demonstration from here::
+``python demo.py``; on the real HSR, with its Giskard, the lab's Pumas navigation and the
+engine running, start the wrist's wrench compensation from the repository and the
+demonstration from here::
 
     python3 giskardpy/scripts/ros2-tools/hsrb_wrench_compensation.py
     python real_hsr.py
@@ -34,6 +35,7 @@ from coraplex.plans.executors import (
     PlanExecutor,
     SimulatedPlanExecutor,
 )
+from coraplex.pumas_navigation import PumasNavigateAction
 from coraplex.robot_plans.actions.core.navigation import LookAtAction, NavigateAction
 from coraplex.robot_plans.actions.core.pick_up import PickUpAction
 from coraplex.robot_plans.actions.core.robot_body import (
@@ -80,9 +82,6 @@ from semantic_digital_twin.predefined_maps.kitchen_environment import (
 )
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
-from semantic_digital_twin.collision_checking.collision_rules import (
-    AllowCollisionBetweenGroups,
-)
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
     Desk,
@@ -690,6 +689,12 @@ class LaundryBasketDemonstration(RobotDemonstration):
     How far the gripper lifts the T-shirt above where it took hold of it, in metres.
     """
 
+    arrival_threshold: float = 0.05
+    """
+    How far the base may stop from where it drives to, in metres and in radians, to
+    count as arrived.
+    """
+
     desk_standing_distance: float = 0.75
     """
     How far in front of the middle of the desk the robot's base stands to drop the
@@ -865,9 +870,8 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     def acquire_world(self) -> World:
         """
-        :meth:`RobotDemonstration.acquire_world`, with the robot's base allowed to touch
-        the floors it rolls on, which its collision avoidance would keep it away from. A
-        simulated run with perception serves the world to RoboKudo.
+        :meth:`RobotDemonstration.acquire_world`, which a simulated run with perception
+        serves to RoboKudo.
         """
         world = super().acquire_world()
         if self.is_simulated and self.perceives_with_robokudo:
@@ -875,17 +879,6 @@ class LaundryBasketDemonstration(RobotDemonstration):
                 node=self.ros_node, _world=world, defer_incoming_updates=True
             )
             self.world_server = FetchWorldServer(node=self.ros_node, world=world)
-        [robot] = world.get_semantic_annotations_by_type(self.used_robot)
-        with world.modify_world():
-            world.collision_manager.add_ignore_collision_rule(
-                AllowCollisionBetweenGroups(
-                    body_group_a=[robot.mobile_base.root],
-                    body_group_b=[
-                        floor.root
-                        for floor in world.get_semantic_annotations_by_type(Floor)
-                    ],
-                )
-            )
         return world
 
     @called_positionally
@@ -1031,7 +1024,8 @@ class LaundryBasketDemonstration(RobotDemonstration):
                     ParkArmsAction(arms=hsrb.all_arms),
                     MoveTorsoAction(torso_state=TorsoState.LOW),
                     NavigateAction(
-                        planar_goal_pose=self.standing_pose(basket=basket, robot=hsrb)
+                        planar_goal_pose=self.standing_pose(basket=basket, robot=hsrb),
+                        threshold=self.arrival_threshold,
                     ),
                     LookAtAction(look_target=Pose(reference_frame=basket.root)),
                     *self.build_t_shirt_lift(
@@ -1111,13 +1105,14 @@ class LaundryBasketDemonstration(RobotDemonstration):
         """
         :param world: The world holding the desk.
         :param arm: The arm holding the T-shirt.
-        :return: A node driving in front of the desk, holding the T-shirt
-            :attr:`drop_height` above it, the hand pointing down, and opening the hand.
+        :return: A node driving in front of the desk, see :meth:`build_drive_across_room`,
+            holding the T-shirt :attr:`drop_height` above it, the hand pointing down, and
+            opening the hand.
         """
         [desk] = world.get_semantic_annotations_by_type(Desk)
         return Sequence(
             nodes=[
-                NavigateAction(
+                self.build_drive_across_room(
                     planar_goal_pose=Pose2D.from_xy_yaw(
                         x=self.desk_standing_distance,
                         yaw=math.pi,
@@ -1203,10 +1198,10 @@ class LaundryBasketDemonstration(RobotDemonstration):
         """
         :param world: The world the plan is performed in.
         :return: A node driving :attr:`basket_search_standing_distance` in front of the
-            washing machine, facing it, and looking at one of
-            :attr:`basket_search_spots` after another, asking RoboKudo for the basket at
-            each, until it was found, at most :attr:`basket_search_attempts` times
-            through all spots. The asking nodes are kept as :attr:`basket_searches`.
+            washing machine, facing it, see :meth:`build_drive_across_room`, and looking
+            at one of :attr:`basket_search_spots` after another, asking RoboKudo for the
+            basket at each, until it was found, at most :attr:`basket_search_attempts`
+            times through all spots. The asking nodes are kept as :attr:`basket_searches`.
         """
         world_T_search_stand = (
             self.washing_machine_pose
@@ -1236,7 +1231,7 @@ class LaundryBasketDemonstration(RobotDemonstration):
         )
         return Sequence(
             nodes=[
-                NavigateAction(
+                self.build_drive_across_room(
                     planar_goal_pose=Pose2D.from_xy_yaw(
                         x=float(world_T_search_stand.x),
                         y=float(world_T_search_stand.y),
@@ -1252,6 +1247,21 @@ class LaundryBasketDemonstration(RobotDemonstration):
                 ),
             ]
         )
+
+    def build_drive_across_room(
+        self, *, planar_goal_pose: Pose2D
+    ) -> NavigateAction | PumasNavigateAction:
+        """
+        :param planar_goal_pose: Where the base drives to.
+        :return: A node driving the base to `planar_goal_pose`: in a real run the lab's
+            Pumas navigation drives it there around the obstacles on its laser map, in a
+            simulated run Giskard does, within :attr:`arrival_threshold`.
+        """
+        if self.is_simulated:
+            return NavigateAction(
+                planar_goal_pose=planar_goal_pose, threshold=self.arrival_threshold
+            )
+        return PumasNavigateAction(planar_goal_pose=planar_goal_pose)
 
     def tear_down(self) -> None:
         """

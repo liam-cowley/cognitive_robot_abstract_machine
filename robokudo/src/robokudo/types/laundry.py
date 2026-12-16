@@ -53,7 +53,7 @@ class LaundryBasketClassName(DetectedClassName):
     A basket of any kind, taken to hold laundry.
     """
 
-    BOX = "box"
+    BOX = "cardboard box"
     """
     A box, taken to hold laundry.
     """

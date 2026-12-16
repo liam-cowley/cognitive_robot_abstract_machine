@@ -3,6 +3,7 @@ Direct unit tests for the focused units extracted from
 :class:`giskardpy.qp.dof_limits.DegreeOfFreedomLimitProfiler`.
 """
 
+import math
 from datetime import timedelta
 
 import numpy as np
@@ -457,6 +458,38 @@ def test_final_braking_step_uses_exactly_the_jerk_limit(prismatic_bot):
     reachable_velocity = final_braking_velocity + stopping.upper.jerk[0]
 
     assert reachable_velocity >= stopping.lower.velocity[0]
+
+
+@pytest.mark.parametrize("drift_velocity", [-1.9e-6, -1.5e-5, -1e-3])
+def test_degree_of_freedom_past_a_limit_can_return_while_drifting_outward(
+    prismatic_bot, drift_velocity
+):
+    """
+    A degree of freedom resting so far past a position limit that its velocity bound
+    demands a full jerk step back can still take that step while sensor noise reports a
+    tiny velocity further outward.
+    """
+    profiler = DegreeOfFreedomLimitProfiler(
+        qp_controller_config=QPControllerConfig.create_with_simulation_defaults()
+    )
+    time_step = profiler.time_step.total_seconds()
+    upper_limits = profiler.resolve_limits(
+        degree_of_freedom=_single_dof(prismatic_bot)
+    ).upper
+    jerk_step = upper_limits.jerk * time_step**2
+    past_the_limit = _horizon_bounds_at(
+        profiler,
+        prismatic_bot,
+        distance_to_lower_limit=-2 * jerk_step * time_step,
+        velocity=drift_velocity,
+    )
+
+    reachable_velocity = drift_velocity + past_the_limit.upper.jerk[0]
+    demanded_velocity = past_the_limit.lower.velocity[0]
+
+    assert reachable_velocity >= demanded_velocity or math.isclose(
+        reachable_velocity, demanded_velocity
+    )
 
 
 # %% objective weights

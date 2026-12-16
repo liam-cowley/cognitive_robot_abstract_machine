@@ -348,7 +348,9 @@ class DegreeOfFreedomLimitProfiler:
         :param degree_of_freedom_symbols: Symbolic current state of the degree of
             freedom.
         :param limits: Resolved limits of the degree of freedom.
-        :param epsilon: Tolerance below which a velocity bound violation is ignored.
+        :param epsilon: Tolerance below which a velocity bound violation is ignored; the
+            returned velocity bounds are widened by it, so every ignored violation stays
+            feasible.
         :return: Velocity and jerk bounds at each step of the prediction horizon.
         """
         jerk_limit = limits.upper.jerk
@@ -379,8 +381,8 @@ class DegreeOfFreedomLimitProfiler:
             jerk_limit=jerk_limit,
         )
         return self._assemble_degree_of_freedom_limits(
-            velocity_lower_bound=velocity_lower_bound,
-            velocity_upper_bound=velocity_upper_bound,
+            velocity_lower_bound=velocity_lower_bound - epsilon,
+            velocity_upper_bound=velocity_upper_bound + epsilon,
             jerk_profile=jerk_profile,
         )
 

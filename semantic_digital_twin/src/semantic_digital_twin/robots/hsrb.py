@@ -20,6 +20,9 @@ from semantic_digital_twin.adapters.sensors.lidar import Lidar, LidarSource
 from semantic_digital_twin.collision_checking.collision_matrix import (
     MaxAvoidedCollisionsOverride,
 )
+from semantic_digital_twin.collision_checking.floor_rules import (
+    AllowCollisionWithFloors,
+)
 from semantic_digital_twin.collision_checking.collision_rules import (
     AvoidExternalCollisions,
     AvoidSelfCollisions,
@@ -128,6 +131,28 @@ class HSRBFrame(StrEnum):
     WRIST_FORCE_TORQUE_SENSOR = "wrist_ft_sensor_frame"
     """
     The frame the wrist's force/torque sensor measures in.
+    """
+
+
+class HSRBBaseBody(StrEnum):
+    """
+    The bodies the HSRB's base is made of, which keep the environment further away than
+    the rest of the robot.
+    """
+
+    BASE = "base_link"
+    """
+    The base itself.
+    """
+
+    FRONT_BUMPER = "base_f_bumper_link"
+    """
+    The bumper sticking out of the front of the base.
+    """
+
+    BACK_BUMPER = "base_b_bumper_link"
+    """
+    The bumper sticking out of the back of the base.
     """
 
 
@@ -761,7 +786,7 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
     def _get_root_body_name(cls) -> str:
         return "base_footprint"
 
-    def _setup_collision_rules(self):
+    def _setup_collision_rules(self) -> None:
         srdf_path = os.path.join(
             Path(files("semantic_digital_twin")).parent.parent,
             "resources",
@@ -770,6 +795,13 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
         )
         self._world.collision_manager.add_ignore_collision_rule(
             SelfCollisionMatrixRule.from_collision_srdf(srdf_path, self._world)
+        )
+        base_bodies = [
+            self._world.get_body_in_branch_by_name(self.root, base_body)
+            for base_body in HSRBBaseBody
+        ]
+        self._world.collision_manager.add_ignore_collision_rule(
+            AllowCollisionWithFloors(bodies_touching_floors=base_bodies)
         )
         self._world.collision_manager.add_default_rule(
             AvoidExternalCollisions(
@@ -782,9 +814,7 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
                 buffer_zone_distance=0.1,
                 violated_distance=0.03,
                 robot=self,
-                body_subset={
-                    self._world.get_body_in_branch_by_name(self.root, "base_link")
-                },
+                body_subset=set(base_bodies),
             )
         )
         self._world.collision_manager.add_default_rule(
@@ -798,7 +828,9 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
         self._world.collision_manager.max_avoided_bodies_rules.append(
             MaxAvoidedCollisionsOverride(
                 2,
-                bodies={self._world.get_body_in_branch_by_name(self.root, "base_link")},
+                bodies={
+                    self._world.get_body_in_branch_by_name(self.root, HSRBBaseBody.BASE)
+                },
             )
         )
         self._world.collision_manager.max_avoided_bodies_rules.append(
