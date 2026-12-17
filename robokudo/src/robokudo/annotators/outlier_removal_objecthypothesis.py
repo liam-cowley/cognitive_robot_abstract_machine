@@ -22,13 +22,14 @@ from __future__ import annotations
 from timeit import default_timer
 
 import numpy as np
-import open3d as o3d
 from py_trees.common import Status
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.parameter import Parameter
 
 from robokudo.annotators.core import BaseAnnotator
 from robokudo.cas import CAS, CASViews
+from robokudo.point_clouds.largest_cluster import LargestCluster
+from robokudo.point_clouds.statistical_outliers import StatisticalOutliers
 from robokudo.types.annotation import Classification
 from robokudo.types.scene import ObjectHypothesis
 from robokudo.utils.error_handling import catch_and_raise_to_blackboard
@@ -176,43 +177,24 @@ class OutlierRemovalOnObjectHypothesisAnnotator(BaseAnnotator):
                 if found_class:
                     continue
 
-            pcd = annotation.points
-            cl, ind = pcd.remove_statistical_outlier(
-                nb_neighbors=self.descriptor.parameters.stat_neighbors,
-                std_ratio=self.descriptor.parameters.stat_std,
+            inliers = annotation.points.select_by_index(
+                StatisticalOutliers(
+                    cloud=annotation.points,
+                    camera_model=self.get_cas().pointcloud_camera_model,
+                    neighbour_count=self.descriptor.parameters.stat_neighbors,
+                    standard_deviation_ratio=self.descriptor.parameters.stat_std,
+                ).inlier_indices()
             )
-
-            pcd = pcd.select_by_index(ind)
-
-            with o3d.utility.VerbosityContextManager(
-                o3d.utility.VerbosityLevel.Debug
-            ) as cm:
-                labels = np.array(
-                    pcd.cluster_dbscan(
-                        eps=self.descriptor.parameters.dbscan_epsilon,
-                        min_points=self.descriptor.parameters.dbscan_neighbors,
-                        print_progress=True,
-                    )
-                )
-            # We pick the biggest cluster, assuming that its point cloud represents
-            # an actual object and not noise
-            try:
-                cluster_sizes = []
-                max_label = labels.max()
-                for val in range(0, max_label + 1):
-                    cluster_sizes.append(np.where(labels == val)[0].shape[0])
-                best_cluster = np.argmax(np.asarray(cluster_sizes))
-
-            except ValueError as e:
-                # We couldn't optimize THIS object hypothesis, but maybe there are other ones that already have been
-                # optimized in previous iterations or we will find optimizables ones next
+            # The largest cluster is assumed to be the object rather than noise.
+            cluster_indices = LargestCluster(
+                points=np.asarray(inliers.points),
+                neighbourhood_radius=self.descriptor.parameters.dbscan_epsilon,
+                minimum_neighbours=self.descriptor.parameters.dbscan_neighbors,
+            ).find_members()
+            if len(cluster_indices) == 0:
                 continue
-                # return False
-
             optimized_one_cluster = True
-
-            cluster_indices = np.where(labels == best_cluster)[0]
-            clustered_pcd = pcd.select_by_index(cluster_indices)
+            clustered_pcd = inliers.select_by_index(cluster_indices)
             # Replace old state with clustered point cloud
             annotation.points = clustered_pcd
             vis_geometries.append(clustered_pcd)
