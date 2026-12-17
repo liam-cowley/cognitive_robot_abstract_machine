@@ -9,6 +9,7 @@ from enum import StrEnum
 from functools import partial
 
 import pytest
+from control_msgs.action import FollowJointTrajectory, ParallelGripperCommand
 from geometry_msgs.msg import WrenchStamped
 from griplink_interfaces.action import Flexgrip, Grip
 from nav2_msgs.action import NavigateToPose
@@ -30,8 +31,16 @@ from giskardpy.motion_statechart.ros2_nodes.griplink import (
     GriplinkFlexActionServerTask,
     GriplinkPresetActionServerTask,
 )
-from giskardpy.motion_statechart.ros2_nodes.ros_tasks import NavigateActionServerTask
-from giskardpy.motion_statechart.ros2_nodes.topic_monitor import (
+from giskardpy.motion_statechart.ros2_nodes.action_servers import (
+    NavigateActionServerTask,
+)
+from giskardpy.motion_statechart.ros2_nodes.hsr_gripper import (
+    HSRBGripperTrajectoryTask,
+)
+from giskardpy.motion_statechart.ros2_nodes.robotiq import (
+    RobotiqGripperActionServerTask,
+)
+from giskardpy.motion_statechart.ros2_nodes.topics import (
     PublishOnStart,
     TopicNode,
     TopicPublisherNode,
@@ -60,6 +69,8 @@ class RosName(StrEnum):
     NAVIGATION_ACTION = "navigate"
     GRIP_ACTION = "grip"
     FLEXGRIP_ACTION = "flexgrip"
+    ROBOTIQ_GRIPPER_ACTION = "robotiq_gripper"
+    HSRB_GRIPPER_TRAJECTORY_ACTION = "hsrb_gripper_trajectory"
 
 
 def _cases() -> list[NodeRoundTripCase]:
@@ -74,7 +85,7 @@ def _cases() -> list[NodeRoundTripCase]:
         NodeRoundTripCase(
             ForceImpactMonitor,
             lambda world: [
-                ForceImpactMonitor(topic_name=RosName.WRENCH_TOPIC, threshold=10)
+                ForceImpactMonitor(topic_name=RosName.WRENCH_TOPIC, force_threshold=10)
             ],
         ),
         NodeRoundTripCase(
@@ -118,6 +129,23 @@ def _cases() -> list[NodeRoundTripCase]:
                 )
             ],
         ),
+        NodeRoundTripCase(
+            RobotiqGripperActionServerTask,
+            lambda world: [
+                RobotiqGripperActionServerTask(
+                    action_topic=RosName.ROBOTIQ_GRIPPER_ACTION, target_position=0.03
+                )
+            ],
+        ),
+        NodeRoundTripCase(
+            HSRBGripperTrajectoryTask,
+            lambda world: [
+                HSRBGripperTrajectoryTask(
+                    action_topic=RosName.HSRB_GRIPPER_TRAJECTORY_ACTION,
+                    target_position=0.5,
+                )
+            ],
+        ),
     ]
 
 
@@ -157,9 +185,9 @@ def navigation_action_server(rclpy_node: Node) -> Iterator[ActionServer]:
 
 
 @pytest.fixture(autouse=True)
-def griplink_action_servers(rclpy_node: Node) -> Iterator[list[ActionServer]]:
+def gripper_action_servers(rclpy_node: Node) -> Iterator[list[ActionServer]]:
     """
-    :return: The action servers the griplink tasks wait for before they are built.
+    :return: The action servers the gripper tasks wait for before they are built.
     """
     servers = [
         ActionServer(
@@ -168,6 +196,8 @@ def griplink_action_servers(rclpy_node: Node) -> Iterator[list[ActionServer]]:
         for action, name in (
             (Grip, RosName.GRIP_ACTION),
             (Flexgrip, RosName.FLEXGRIP_ACTION),
+            (ParallelGripperCommand, RosName.ROBOTIQ_GRIPPER_ACTION),
+            (FollowJointTrajectory, RosName.HSRB_GRIPPER_TRAJECTORY_ACTION),
         )
     ]
     yield servers
@@ -200,7 +230,7 @@ def sending_context(
     context = create_context_with_motion_control(
         request.getfixturevalue(case.world_fixture)
     )
-    RosNodeAccess(rclpy_node).extend_context(context)
+    RosNodeAccess(ros_node=rclpy_node).extend_context(context=context)
     return context
 
 
@@ -210,7 +240,7 @@ def receiving_executor(
 ) -> StatechartExecutor:
     return StatechartExecutor(
         context=StatechartContext(world=request.getfixturevalue(case.world_fixture)),
-        extensions=[RosNodeAccess(rclpy_node), MotionControl()],
+        extensions=[RosNodeAccess(ros_node=rclpy_node), MotionControl()],
     )
 
 

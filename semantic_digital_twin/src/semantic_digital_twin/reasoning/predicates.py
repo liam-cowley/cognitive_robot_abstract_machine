@@ -1,3 +1,7 @@
+"""
+Predicates that relate bodies, regions and poses of a world to each other in space.
+"""
+
 from __future__ import annotations
 
 # %% Imports
@@ -31,10 +35,6 @@ from krrood.entity_query_language.verbalization.vocabulary.parts_of_speech impor
 )
 from krrood.inheritance_path_length import inheritance_path_length
 from krrood.symbolic_math.symbolic_math import Scalar
-from semantic_digital_twin.spatial_computations.ik_solver import (
-    MaxIterationsException,
-    UnreachableException,
-)
 from krrood_spatial_math.spatial_types import Vector3, Point3
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Pose
 from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
@@ -101,73 +101,21 @@ class InContactWith(Triple[TBody, TBody]):
         return result.distance
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         Reads as *"the body is in contact with the other body"*.
 
         :param fields: The rendered fragment for each field, keyed by field name.
         """
         return clause(
-            Noun(fields["body1"]),
+            Noun(content=fields["body1"]),
             Copula(),
             Prepositions.IN,
-            Noun.bare("contact"),
+            Noun.bare(head="contact"),
             Prepositions.WITH,
-            Noun(fields["body2"]),
-        )
-
-
-@dataclass(eq=False)
-class Reachable(Predicate):
-    """
-    Whether a kinematic chain can put its tip at a pose, answered by inverse kinematics.
-    """
-
-    pose: HomogeneousTransformationMatrix
-    """
-    The pose to reach.
-    """
-
-    root: Body
-    """
-    The root of the kinematic chain.
-    """
-
-    tip: Body
-    """
-    The end of the kinematic chain that has to arrive at the pose.
-    """
-
-    maximum_iterations: int = 1000
-    """
-    How long the solver may search before the pose counts as out of reach.
-    """
-
-    def __call__(self) -> bool:
-        try:
-            self.root._world.compute_inverse_kinematics(
-                root=self.root,
-                tip=self.tip,
-                target=self.pose,
-                max_iterations=self.maximum_iterations,
-            )
-        except (MaxIterationsException, UnreachableException):
-            return False
-        return True
-
-    @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
-        """
-        Reads as *"the pose is reachable by the tip"*.
-
-        :param fields: The rendered fragment for each field, keyed by field name.
-        """
-        return clause(
-            Noun(fields["pose"]),
-            Copula(),
-            Adjective("reachable"),
-            Prepositions.BY,
-            Noun(fields["tip"]),
+            Noun(content=fields["body2"]),
         )
 
 
@@ -265,7 +213,9 @@ class SupportedBy(Triple[TBody, TBody]):
         return self.supporting
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         Reads as *"the supported body is supported by the supporting body"*.
 
@@ -275,11 +225,11 @@ class SupportedBy(Triple[TBody, TBody]):
         :param fields: The rendered fragment for each field, keyed by field name.
         """
         return clause(
-            Noun(fields["supported"]),
+            Noun(content=fields["supported"]),
             Copula(),
-            Adjective("supported"),
+            Adjective(word="supported"),
             Prepositions.BY,
-            Noun(fields["supporting"]),
+            Noun(content=fields["supporting"]),
         )
 
     def __call__(self) -> bool:
@@ -324,13 +274,17 @@ class Supports(Predicate):
             if candidate is self.supporting_body:
                 continue
             if SupportedBy(
-                candidate, self.supporting_body, self.maximum_intersection_height
+                supported=candidate,
+                supporting=self.supporting_body,
+                maximum_intersection_height=self.maximum_intersection_height,
             )():
                 return True
         return False
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         Reads as *"the body is supporting a body"*, naming what is held up, which the
         class name leaves implicit.
@@ -338,10 +292,10 @@ class Supports(Predicate):
         :param fields: The rendered fragment for each field, keyed by field name.
         """
         return clause(
-            Noun(fields["supporting_body"]),
+            Noun(content=fields["supporting_body"]),
             Copula(),
-            Adjective("supporting"),
-            Noun("body"),
+            Adjective(word="supporting"),
+            Noun(content="body"),
         )
 
 
@@ -407,17 +361,19 @@ class InsideRegion(Triple[TBody, TRegion]):
         return intersection.volume / body_volume
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         Reads as *"the body is inside the region"*.
 
         :param fields: The rendered fragment for each field, keyed by field name.
         """
         return clause(
-            Noun(fields["body"]),
+            Noun(content=fields["body"]),
             Copula(),
             Prepositions.INSIDE,
-            Noun(fields["region"]),
+            Noun(content=fields["region"]),
         )
 
 
@@ -468,7 +424,9 @@ class ViewDependentSpatialRelation(PointSpatialRelation, ABC):
     """
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         Reads as *"the point is left of the other point, seen from the point of view"*,
         with the direction taken from the relation's own name.
@@ -477,12 +435,12 @@ class ViewDependentSpatialRelation(PointSpatialRelation, ABC):
         """
         direction = camel_case_to_words(cls.__name__).lower()
         return clause(
-            Noun(fields["point"]),
+            Noun(content=fields["point"]),
             Copula(),
-            Adjective(direction),
-            Noun(fields["other"]),
+            Adjective(word=direction),
+            Noun(content=fields["other"]),
             Prepositions.FROM,
-            Noun(fields["point_of_view"]),
+            Noun(content=fields["point_of_view"]),
         )
 
     point_of_view: HomogeneousTransformationMatrix
@@ -655,17 +613,19 @@ class InsideOf(KinematicStructureEntitySpatialRelation):
         return float(inside.mean())
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         Reads as *"the body is inside the other"*.
 
         :param fields: The rendered fragment for each field, keyed by field name.
         """
         return clause(
-            Noun(fields["body"]),
+            Noun(content=fields["body"]),
             Copula(),
             Prepositions.INSIDE,
-            Noun(fields["other"]),
+            Noun(content=fields["other"]),
         )
 
 
@@ -689,13 +649,13 @@ class ContainsType(Predicate):
         return any(isinstance(obj, self.obj_type) for obj in self.iterable)
 
     @classmethod
-    def _verbalization_fragment_(cls, fields):
+    def _verbalization_fragment_(cls, *, fields):
         return clause(
-            Noun(fields["iterable"]),
-            Verb("contain"),
-            Noun("instance"),
+            Noun(content=fields["iterable"]),
+            Verb(lemma="contain"),
+            Noun(content="instance"),
             Prepositions.OF,
-            Noun(fields["obj_type"]),
+            Noun(content=fields["obj_type"]),
         )
 
 
@@ -762,13 +722,15 @@ class PlaceIsOccupied(Predicate):
         return False
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         Reads as *"the place is occupied"*.
 
         :param fields: The rendered fragment for each field, keyed by field name.
         """
-        return clause(Noun(fields["box"]), Copula(), Adjective("occupied"))
+        return clause(Noun(content=fields["box"]), Copula(), Adjective(word="occupied"))
 
 
 @symbolic_function
@@ -777,3 +739,55 @@ def allclose(array1: np.ndarray, array2: np.ndarray, atol=1e-3) -> bool:
     Symbolic wrapper around `np.allclose`.
     """
     return np.allclose(array1, array2, atol=atol)
+
+
+@dataclass(eq=False, kw_only=True)
+class OverFloorPlan(Triple[Pose, TBody]):
+    """
+    Whether a pose lies within the x-y extent of a body's bounding box, regardless of
+    height.
+    """
+
+    pose: Pose
+    """
+    The pose that may lie over the floor plan.
+    """
+
+    floor: TBody
+    """
+    The body whose x-y extent is the floor plan.
+    """
+
+    @property
+    def subject(self) -> Pose:
+        return self.pose
+
+    @property
+    def object(self) -> TBody:
+        return self.floor
+
+    def __call__(self) -> bool:
+        world = self.floor._world
+        floor_plan = self.floor.collision.as_bounding_box_collection_in_frame(
+            world.root
+        ).bounding_box()
+        position = world.transform(self.pose, world.root)
+        return floor_plan.x_interval.contains(
+            float(position.x)
+        ) and floor_plan.y_interval.contains(float(position.y))
+
+    @classmethod
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
+        """
+        Reads as *"the pose is over the floor"*.
+
+        :param fields: The rendered fragment for each field, keyed by field name.
+        """
+        return clause(
+            Noun(content=fields["pose"]),
+            Copula(),
+            Prepositions.OVER,
+            Noun(content=fields["floor"]),
+        )

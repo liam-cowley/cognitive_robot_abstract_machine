@@ -14,7 +14,7 @@ from scipy.spatial.transform import Rotation
 
 from ...pytest_environment import runs_in_continuous_integration
 
-from semantic_digital_twin.adapters.multi_sim import MujocoSim
+from semantic_digital_twin.adapters.multi_sim import MujocoCamera, MujocoSim
 from semantic_digital_twin.datastructures.definitions import (
     GripperState,
     StaticJointState,
@@ -23,8 +23,18 @@ from semantic_digital_twin.datastructures.definitions import (
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.world_description.contact import ContactParameters
 from semantic_digital_twin.world_description.geometry import Box, Scale
-from semantic_digital_twin.robots.hsrb import HSRB, HSRBJoint
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from semantic_digital_twin.robots.hsrb import (
+    HSRB,
+    HSRBHandCamera,
+    HSRBHeadCenterCamera,
+    HSRBHeadLeftCamera,
+    HSRBHeadRGBDCamera,
+    HSRBHeadRightCamera,
+    HSRBJoint,
+)
+from semantic_digital_twin.robots.robot_parts import RobotCamera
+from semantic_digital_twin.semantic_annotations.semantic_annotations import Floor
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
@@ -450,6 +460,44 @@ def test_the_drive_moves_the_base_at_the_commanded_velocity(hsrb):
 @pytest.mark.skipif(
     not runs_in_continuous_integration(), reason="MuJoCo tests only run in CI"
 )
+def test_the_floor_the_wheels_stand_on_does_not_hold_the_base_back(hsrb):
+    """
+    The drive holds its base at its height, so the floor cannot carry the base and would
+    only drag it: the base gets as far as without a floor to collide with.
+    """
+    world = World()
+    with world.modify_world():
+        world.add_kinematic_structure_entity(Body(name=PrefixedName("map")))
+    with world.modify_world():
+        Floor.create_with_new_body_from_polytope_in_world(
+            name="floor",
+            world=world,
+            floor_polytope=[
+                Point3(-3, -3, 0),
+                Point3(3, -3, 0),
+                Point3(3, 3, 0),
+                Point3(-3, 3, 0),
+            ],
+        )
+    hsrb_on_the_floor = RobotSpecification(HSRB).spawn(world)
+
+    reached = []
+    for robot in (hsrb, hsrb_on_the_floor):
+        simulation = MujocoSim(world=robot._world, headless=True)
+        simulation.start_stepped_simulation()
+        try:
+            _drive_at(simulation, robot, (0.2, -0.1, 0.0), timedelta(seconds=2))
+            reached.append(_simulated_base_pose(simulation, robot))
+        finally:
+            simulation.stop_simulation()
+    reached_without_a_floor, reached_on_the_floor = reached
+
+    assert reached_on_the_floor == pytest.approx(reached_without_a_floor, abs=0.005)
+
+
+@pytest.mark.skipif(
+    not runs_in_continuous_integration(), reason="MuJoCo tests only run in CI"
+)
 def test_the_drive_turns_the_base_at_the_commanded_angular_velocity(hsrb):
     simulation = MujocoSim(world=hsrb._world, headless=True)
     simulation.start_stepped_simulation()
@@ -511,3 +559,36 @@ def test_the_base_stands_still_while_the_arm_is_held_out_sideways(hsrb):
         simulation.stop_simulation()
 
     assert after == pytest.approx(standing, abs=0.001)
+
+
+# %% the cameras
+
+
+@pytest.mark.parametrize(
+    "camera_type, resolution, horizontal_angle",
+    [
+        (HSRBHeadRGBDCamera, [640.0, 480.0], 1.01229),
+        (HSRBHeadLeftCamera, [1280.0, 960.0], 1.16763),
+        (HSRBHeadRightCamera, [1280.0, 960.0], 1.16763),
+        (HSRBHeadCenterCamera, [640.0, 480.0], 2.0),
+        (HSRBHandCamera, [640.0, 480.0], 2.0),
+    ],
+)
+def test_a_simulated_camera_of_the_hsrb_renders_square_pixels_as_hsr_description_says(
+    hsrb: HSRB,
+    camera_type: type[RobotCamera],
+    resolution: list[float],
+    horizontal_angle: float,
+) -> None:
+    """
+    The resolution and the horizontal angle of each camera are those of its sensor in
+    hsr_description; with pixels taller than wide, objects would look stretched.
+    """
+    [camera] = hsrb._world.get_semantic_annotations_by_type(camera_type)
+
+    mujoco_camera = MujocoCamera.mount(camera=camera)
+
+    focal_length_x, focal_length_y = mujoco_camera.focal_pixel
+    assert mujoco_camera.resolution == resolution
+    assert camera.field_of_view.horizontal_angle == pytest.approx(horizontal_angle)
+    assert focal_length_x == pytest.approx(focal_length_y, rel=1e-4)
