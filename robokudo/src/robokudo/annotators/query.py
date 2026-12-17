@@ -20,7 +20,6 @@ The module is used for:
 
 import logging
 import queue
-import time
 from enum import StrEnum
 from threading import Event
 
@@ -40,6 +39,7 @@ from robokudo.annotators.core import BaseAnnotator
 from robokudo.cas import CASViews
 from robokudo.defs import LOGGING_IDENTIFIER_QUERY, PACKAGE_NAME
 from robokudo.identifier import BBIdentifier
+from robokudo.tick_request import TickRequest
 from robokudo.types.annotation import (
     BoundingBox3DAnnotation,
     Classification,
@@ -486,12 +486,13 @@ class QueryActionServer(Node):
         """
         Currently processing query.
         """
+        self.query_answered: Event = Event()
+        """
+        Set once the current query is answered.
+        """
+        Blackboard().set(BBIdentifier.QUERY_ANSWERED, self.query_answered)
         self.reset_bookkeeping_vars()
 
-        self.query_processed_event: Event = Event()
-        """
-        Event to signal query processing completion.
-        """
         self.logger = logging.getLogger(LOGGING_IDENTIFIER_QUERY)
 
     def reset_bookkeeping_vars(self) -> None:
@@ -502,6 +503,7 @@ class QueryActionServer(Node):
         """
         self.query = None
         self.new_query = None
+        self.query_answered.clear()
         Blackboard().set(BBIdentifier.QUERY_ANSWER, None)
         Blackboard().set(BBIdentifier.QUERY_FEEDBACK, queue.Queue())
         Blackboard().set(BBIdentifier.QUERY_PREEMPT_REQUESTED, False)
@@ -547,11 +549,12 @@ class QueryActionServer(Node):
         self.logger.info(f"Received query: {goal_handle.request}")
         self.new_query = goal_handle.request
         self.query = goal_handle.request
+        TickRequest.request_tick()
 
         feedback_queue = Blackboard().get(BBIdentifier.QUERY_FEEDBACK)
 
         while rclpy.ok():
-            time.sleep(1.0 / 50.0)
+            self.query_answered.wait(timeout=1.0 / 50.0)
 
             # At least one node in the Tree has to acknowledge the preempt request. This allows the tree
             # to properly shutdown.

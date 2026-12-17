@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 
+"""
+Starts a RoboKudo analysis engine and ticks its behaviour tree.
+"""
+
 from __future__ import annotations
 
 # %% Imports
@@ -15,6 +19,7 @@ import os
 import sys
 import time
 import traceback
+from datetime import timedelta
 from threading import Thread
 
 # For time measurements or additional logic
@@ -34,6 +39,7 @@ from robokudo.annotators.query import QueryActionServer
 from robokudo.defs import LOGGING_IDENTIFIER_MAIN_EXECUTABLE, PACKAGE_NAME
 from robokudo.garden import grow_tree
 from robokudo.identifier import BBIdentifier
+from robokudo.tick_request import TickRequest
 from robokudo.utils.logging_configuration import configure_logging
 from robokudo.utils.module_loader import ModuleLoader
 from robokudo.utils.tree import setup_with_descendants_rk
@@ -53,7 +59,8 @@ def run_ae(
     tickrate: int = 20,
 ) -> None:
     """
-    Run an Analysis Engine (AE) by periodically ticking the Behavior Tree.
+    Run an Analysis Engine (AE) by ticking the Behavior Tree periodically, and right
+    away whenever a tick is requested.
     """
     logger = logging.getLogger(LOGGING_IDENTIFIER_MAIN_EXECUTABLE)
     logger.info(f"Running AE named '{ae_name}'...")
@@ -63,6 +70,9 @@ def run_ae(
     tick_count = 0
 
     def tick_tree() -> bool:
+        """
+        :return: Whether to go on ticking the tree.
+        """
         nonlocal tick_count
         try:
             logger.debug(f"--------- Tick {tick_count} ---------")
@@ -83,20 +93,17 @@ def run_ae(
             logger.error("Traceback:\n" + traceback.format_exc())
         return True
 
-    interval = 1.0 / tickrate
-    last_tick = time.monotonic()
+    interval = timedelta(seconds=1.0 / tickrate)
+    tick_request = TickRequest()
+    blackboard.set(BBIdentifier.TICK_REQUEST, tick_request)
 
     while True:
-        current_time = time.monotonic()
-        elapsed = current_time - last_tick
-
-        if elapsed >= interval:
-            if not tick_tree():
-                break
-
-            last_tick = current_time
-        else:
-            time.sleep(interval - elapsed)
+        tick_started = time.monotonic()
+        if not tick_tree():
+            break
+        tick_request.wait_until_requested(
+            timeout=interval - timedelta(seconds=time.monotonic() - tick_started)
+        )
 
 
 def main() -> None:

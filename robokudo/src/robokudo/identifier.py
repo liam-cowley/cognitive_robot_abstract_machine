@@ -29,6 +29,9 @@ class BBIdentifier(object):
     QUERY_ANSWER: str = "query_answer"
     """Result message instance from the action server (typically `robokudo_msgs.msg.QueryResult`)"""
 
+    QUERY_ANSWERED: str = "query_answered"
+    """Event set once :attr:`QUERY_ANSWER` holds an answer"""
+
     QUERY_FEEDBACK: str = "query_feedback"
     """Feedback message for the action server"""
 
@@ -37,6 +40,9 @@ class BBIdentifier(object):
 
     QUERY_PREEMPT_ACK: str = "query_preempt_ack"
     """Flag indicating if preemption was acknowledged"""
+
+    TICK_REQUEST: str = "tick_request"
+    """Request for the next tick of the tree, see :class:`robokudo.tick_request.TickRequest`"""
 
     BLACKBOARD_EXCEPTION_NAME: str = "exception"
     """Name for storing exceptions on the blackboard"""

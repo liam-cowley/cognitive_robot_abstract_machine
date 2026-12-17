@@ -29,6 +29,12 @@ class WaitingQueryServer:
     The current query, taken up or still waiting, or ``None`` once it ended.
     """
 
+    def is_active(self) -> bool:
+        """
+        :return: Whether there is a current query.
+        """
+        return self.query is not None
+
     def destroy(self) -> None:
         """
         Release nothing, as the stand-in holds no ROS resources.

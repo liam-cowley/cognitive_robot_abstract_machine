@@ -5,6 +5,7 @@ Acquire sensor data from one camera interface and initialize the pipeline data s
 from __future__ import annotations
 
 # %% Imports
+import logging
 from timeit import default_timer
 from py_trees.common import Status
 from py_trees.composites import Sequence
@@ -140,6 +141,6 @@ class CollectionReaderAnnotator(BaseAnnotator):
             pipeline.cas.cas_id,
             time_difference,
         )
-        if self.parent is not None:
+        if self.parent is not None and self.rk_logger.isEnabledFor(logging.INFO):
             self.rk_logger.info("Current Behavior Tree:\n%s", unicode_tree(self.parent))
         return Status.SUCCESS

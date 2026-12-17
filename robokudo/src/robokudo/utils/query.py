@@ -358,6 +358,8 @@ class QueryHandler(object):
         """
         blackboard = Blackboard()
         blackboard.set(BBIdentifier.QUERY_ANSWER, result)
+        if blackboard.exists(BBIdentifier.QUERY_ANSWERED):
+            blackboard.get(BBIdentifier.QUERY_ANSWERED).set()
 
     @staticmethod
     def preempt_requested() -> bool:

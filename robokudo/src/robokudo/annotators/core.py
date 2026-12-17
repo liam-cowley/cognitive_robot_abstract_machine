@@ -42,6 +42,7 @@ from robokudo.annotator_parameters import AnnotatorPredefinedParameters
 from robokudo.annotators.exceptions import InvalidAnalysisData, EmptyAnalysisScope
 from robokudo.cas import CAS, CASViews
 from robokudo.defs import PACKAGE_NAME
+from robokudo.tick_request import TickRequest
 from robokudo.types.core import Annotation
 from robokudo.utils.tree import find_parent_of_type
 
@@ -578,6 +579,9 @@ class ThreadedAnnotator(BaseAnnotator):
             return Status.RUNNING
         if not self.compute_worker_started:
             self.compute_worker = Worker(self.compute)
+            self.compute_worker.future.add_done_callback(
+                lambda _: TickRequest.request_tick()
+            )
             self.compute_worker.future.set_running_or_notify_cancel()
             self.submit_to_compute_thread(function=self.compute_worker.run)
             self.compute_worker_started = True
