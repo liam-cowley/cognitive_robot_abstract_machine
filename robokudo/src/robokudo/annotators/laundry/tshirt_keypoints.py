@@ -114,6 +114,16 @@ class TShirtKeypointAnnotator(ThreadedAnnotator):
         Estimates the keypoints' pixels in a T-shirt's region.
         """
 
+    def warm_up(self) -> None:
+        """
+        Estimate the keypoints of a T-shirt in a blank image.
+        """
+        height, width = self.estimator.input_size
+        self.estimator.estimate(
+            image=np.zeros((height, width, 3), dtype=np.uint8),
+            region=Rect.from_corner_points(0, 0, width, height),
+        )
+
     def compute(self) -> Status:
         """
         Annotate each T-shirt hypothesis with its keypoints.
