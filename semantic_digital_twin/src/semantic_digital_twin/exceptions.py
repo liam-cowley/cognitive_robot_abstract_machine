@@ -2758,6 +2758,40 @@ class WeldFailedError(UsageError):
 
 
 @dataclass(kw_only=True)
+class ClothPinFailedError(UsageError):
+    """
+    Raised when a simulation cannot pin a cloth to a body.
+    """
+
+    cloth_name: str
+    """
+    Name of the cloth that was to be pinned.
+    """
+
+    body_name: str
+    """
+    Name of the body the cloth was to be pinned to.
+    """
+
+    reason: str
+    """
+    What the simulator reported.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"The simulation could not pin {self.cloth_name} to {self.body_name}: "
+            f"{self.reason}"
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Pin a cloth of the world the simulation was built from, to a body close "
+            "enough to the cloth that some of its vertices lie within the radius."
+        )
+
+
+@dataclass(kw_only=True)
 class WeldReleaseFailedError(UsageError):
     """
     Raised when a simulation cannot release the bodies welded to a body.

@@ -15,13 +15,14 @@ import pytest
 import trimesh
 from typing_extensions import Iterator
 
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
 from semantic_digital_twin.adapters.multi_sim import (
     ContactCategories,
     MujocoBuilder,
     MujocoSim,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from semantic_digital_twin.exceptions import ClothPinFailedError
 from semantic_digital_twin.semantic_annotations.semantic_annotations import TShirt
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.cloth import (
@@ -457,3 +458,51 @@ def test_a_t_shirt_dropped_onto_a_table_stays_out_of_its_surface(
         assert height_above_table.min() > -tolerated_landing_depth
 
     assert height_above_table.min() - radius > -tolerated_depth
+
+
+# %% pinning
+
+
+def test_cloth_pinned_to_a_body_stays_where_it_was_pinned(
+    t_shirt_above_table: TShirtAboveTable, simulation: MujocoSim
+) -> None:
+    """
+    The vertices within the radius of where the cloth is pinned to a body keep their
+    place on it while the rest of the cloth drops onto the table.
+    """
+    world = t_shirt_above_table.world
+    t_shirt = t_shirt_above_table.t_shirt
+    radius = 0.03
+    simulation.step_simulation(timedelta(milliseconds=10))
+    start = simulation.cloth_vertex_positions(cloth=t_shirt)
+    hem_corner = start[numpy.argmax(start[:, 0])]
+    pinned = numpy.linalg.norm(start - hem_corner, axis=1) <= radius
+
+    simulation.pin_cloth(
+        cloth=t_shirt,
+        body=world.get_body_by_name("table"),
+        centre=Point3(*hem_corner, reference_frame=world.root),
+        radius=radius,
+    )
+    simulation.step_simulation(timedelta(seconds=1))
+    end = simulation.cloth_vertex_positions(cloth=t_shirt)
+
+    assert numpy.allclose(end[pinned], start[pinned], atol=t_shirt.collision_radius)
+    assert end[~pinned][:, 2].min() < t_shirt_above_table.table_top_height + radius
+
+
+def test_pinning_cloth_where_none_of_it_lies_is_refused(
+    t_shirt_above_table: TShirtAboveTable, simulation: MujocoSim
+) -> None:
+    """
+    A pin whose radius holds no vertex of the cloth cannot hold the cloth.
+    """
+    world = t_shirt_above_table.world
+
+    with pytest.raises(ClothPinFailedError):
+        simulation.pin_cloth(
+            cloth=t_shirt_above_table.t_shirt,
+            body=world.get_body_by_name("table"),
+            centre=Point3(z=-1.0, reference_frame=world.root),
+            radius=0.01,
+        )

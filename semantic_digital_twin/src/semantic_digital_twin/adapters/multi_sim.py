@@ -64,6 +64,7 @@ from semantic_digital_twin.datastructures.camera_model import PinholeCameraModel
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.datastructures.unique_entity_names import UniqueEntityNames
 from semantic_digital_twin.exceptions import (
+    ClothPinFailedError,
     QuaternionConversionError,
     MujocoEntityNotFoundError,
     SimulationAlreadyRunningError,
@@ -5337,6 +5338,45 @@ class MujocoSim(MultiSim):
             raise WeldFailedError(
                 body_name=body_name, held_body_name=held_body_name, reason=result.info
             )
+
+    def pin_cloth(
+        self, *, cloth: ClothSheet, body: Body, centre: Point3, radius: float
+    ) -> None:
+        """
+        Pin every vertex of a cloth within a radius of a point to a body, so they follow
+        the body as if held, until :meth:`release_welds` lets go of what the body holds.
+
+        :param cloth: The cloth to pin.
+        :param body: The body holding the cloth.
+        :param centre: The point the vertices are pinned around, moving with the body.
+        :param radius: How far from `centre` a vertex may lie to be pinned, in metres.
+        :raises ClothPinFailedError: If the simulation lacks the cloth or the body, or
+            no vertex lies within the radius.
+        """
+        body_name = self.synchronizer.element_names.of(body)
+        result = self.simulator.pin_flex_vertices(
+            flex_name=cloth.name,
+            body_name=body_name,
+            body_P_centre=self.world.transform(centre, body).to_np()[:3],
+            radius=radius,
+        )
+        if (
+            result.type
+            != SimulatorCallbackResult.ResultType.SUCCESS_AFTER_EXECUTION_ON_MODEL
+        ):
+            raise ClothPinFailedError(
+                cloth_name=cloth.name, body_name=body_name, reason=result.info
+            )
+
+    def cloth_vertex_positions(self, *, cloth: ClothSheet) -> NDArray[numpy.float64]:
+        """
+        :param cloth: A cloth of the simulated world.
+        :return: Where each vertex of the cloth lies now, one row of x, y and z per
+            vertex, in the frame of the world's root.
+
+        .. note:: Every vertex lies at the origin until the simulation has stepped once.
+        """
+        return self.simulator.get_flex_vertex_positions(flex_name=cloth.name).result
 
     def release_welds(self, *, body: Body) -> None:
         """
