@@ -96,17 +96,25 @@ from semantic_digital_twin.semantic_annotations.part_whole.airplane_parts import
     HasWings,
 )
 from semantic_digital_twin.semantic_annotations.qualities.quality import (
+    FoldState,
+    HoodieFoldState,
     MassDensity,
     MaterialElasticity,
     Quality,
     PhysicalThickness,
+    SleevelessTopFoldState,
+    TrousersFoldState,
+    TShirtFoldState,
 )
 from semantic_digital_twin.semantic_annotations.qualities.relationship_marker import (
     IsQualityRelationship,
 )
 from semantic_digital_twin.semantic_annotations.qualities.mixins import (
+    HasArealDensity,
+    HasBendingStiffness,
     HasRipeness,
     HasPhysicalThickness,
+    HasStretchStiffness,
 )
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.grasping.grasp_strategies import (
@@ -2390,7 +2398,13 @@ class WallDecor(Decor):
 
 
 @dataclass(eq=False, kw_only=True)
-class Cloth(IsGraspable):
+class Cloth(
+    IsGraspable,
+    HasPhysicalThickness,
+    HasArealDensity,
+    HasStretchStiffness,
+    HasBendingStiffness,
+):
     """
     A piece of fabric, such as a towel or a rag.
     """
@@ -3346,4 +3360,88 @@ class Propeller(HasDrawnGraspsByDefault):
     """
     A part with blades that turns about its hub to push air or water, and so drives what
     it belongs to.
+    """
+
+
+# %% Garments
+
+
+@dataclass(eq=False, kw_only=True)
+class Garment(Cloth):
+    """
+    A piece of clothing, sewn from panels of fabric.
+    """
+
+    fold_state: FoldState | None = field(
+        default=None,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    How the garment is folded, or ``None`` when that is unknown.
+    """
+
+
+@dataclass(eq=False, kw_only=True)
+class TShirt(Garment):
+    """
+    A shirt with short sleeves and no collar or buttons, pulled on over the head.
+    """
+
+    fold_state: TShirtFoldState | None = field(
+        default=None,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    How the T-shirt is folded, or ``None`` when that is unknown.
+    """
+
+
+@dataclass(eq=False, kw_only=True)
+class Hoodie(Garment):
+    """
+    A top with long sleeves and a hood, closed at the front and pulled on over the head.
+    """
+
+    fold_state: HoodieFoldState | None = field(
+        default=None,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    How the hoodie is folded, or ``None`` when that is unknown.
+    """
+
+
+@dataclass(eq=False, kw_only=True)
+class SleevelessTop(Garment):
+    """
+    A top without sleeves, closed at the front and pulled on over the head, such as a
+    tank top.
+    """
+
+    fold_state: SleevelessTopFoldState | None = field(
+        default=None,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    How the sleeveless top is folded, or ``None`` when that is unknown.
+    """
+
+
+@dataclass(eq=False, kw_only=True)
+class Trousers(Garment):
+    """
+    A garment worn from the waist down, with a separate leg for each leg of the wearer.
+    """
+
+    fold_state: TrousersFoldState | None = field(
+        default=None,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    How the trousers are folded, or ``None`` when that is unknown.
     """

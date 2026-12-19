@@ -10,13 +10,14 @@ from __future__ import annotations
 
 # %% Imports
 
-from abc import ABC
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 
-from typing_extensions import Self
+from typing_extensions import Generic, Self, TypeVar
 
 from krrood.patterns.classproperty import classproperty
+from krrood.patterns.subclass_safe_generic import SubClassSafeGeneric
 from krrood.random_events.interval import Bound, SimpleInterval
 from semantic_digital_twin.semantic_annotations.qualities.exceptions import (
     QualityOutsideScale,
@@ -155,20 +156,17 @@ class PhysicsQuality(Quality, ABC):
     """
 
 
-# %% Material
-
-
 @dataclass(kw_only=True)
-class MassDensity(PhysicsQuality):
+class PhysicalMeasure(PhysicsQuality, ABC):
     """
-    The mass per volume of its bearer's material, in kilograms per cubic metre
-    :cite:`wikipedia_density`.
+    A physics quality given by one positive amount in its :attr:`unit`, such as a mass
+    density or a thickness.
     """
 
     value: SimpleInterval
     """
-    The mass density on :attr:`scale`: a single point when it was measured, or the range its
-    measurements spread over.
+    The amount on :attr:`scale`, in :attr:`unit`: a single point when it was measured,
+    or the range its measurements spread over.
     """
 
     def __post_init__(self) -> None:
@@ -179,18 +177,40 @@ class MassDensity(PhysicsQuality):
 
     def __str__(self) -> str:
         """
-        :return: The mass density in kilograms per cubic metre.
+        :return: The amount in :attr:`unit`.
         """
-        return self.value.verbalize(unit="kg/m³")
+        return self.value.verbalize(unit=self.unit)
 
     @classproperty
     def scale(cls) -> SimpleInterval:
         """
-        :return: The mass density scale: every positive mass density.
+        :return: The scale of the amount: every positive amount.
         """
         return SimpleInterval.from_data(
             lower=0.0, upper=float("inf"), left=Bound.OPEN, right=Bound.OPEN
         )
+
+    @classproperty
+    @abstractmethod
+    def unit(cls) -> str:
+        """
+        :return: The unit the amount is given in, as it is written after a number.
+        """
+
+
+# %% Material
+
+
+@dataclass(kw_only=True)
+class MassDensity(PhysicalMeasure):
+    """
+    The mass per volume of its bearer's material, in kilograms per cubic metre
+    :cite:`wikipedia_density`.
+    """
+
+    @classproperty
+    def unit(cls) -> str:
+        return "kg/m³"
 
     @classproperty
     def steel(cls) -> MassDensity:
@@ -246,6 +266,56 @@ class MassDensity(PhysicsQuality):
         :return: The mass density of milk at 20 °C :cite:`goff_milk_physical`.
         """
         return cls(value=Quality.closed_range(lower=1027.0, upper=1033.0))
+
+    @classproperty
+    def cotton_fibre(cls) -> MassDensity:
+        """
+        :return: The mass density of a cotton fibre, without the air between the fibres
+            of a yarn or fabric :cite:`swicofil_properties_table`.
+        """
+        return cls(value=Quality.closed_range(lower=1500.0, upper=1540.0))
+
+    @classproperty
+    def flax_fibre(cls) -> MassDensity:
+        """
+        :return: The mass density of a flax fibre, which linen is spun from, without the
+            air between the fibres of a yarn or fabric
+            :cite:`swicofil_properties_table`.
+        """
+        return cls(value=Quality.closed_range(lower=1450.0, upper=1520.0))
+
+    @classproperty
+    def wool_fibre(cls) -> MassDensity:
+        """
+        :return: The mass density of a wool fibre, without the air between the fibres of
+            a yarn or fabric :cite:`swicofil_properties_table`.
+        """
+        return cls(value=Quality.closed_range(lower=1300.0, upper=1320.0))
+
+    @classproperty
+    def silk_fibre(cls) -> MassDensity:
+        """
+        :return: The mass density of a raw silk fibre, without the air between the
+            fibres of a yarn or fabric :cite:`swicofil_properties_table`.
+        """
+        return cls(value=Quality.closed_range(lower=1340.0, upper=1340.0))
+
+    @classproperty
+    def polyester_fibre(cls) -> MassDensity:
+        """
+        :return: The mass density of a polyester (PET) fibre, without the air between
+            the fibres of a yarn or fabric :cite:`swicofil_properties_table`.
+        """
+        return cls(value=Quality.closed_range(lower=1380.0, upper=1380.0))
+
+    @classproperty
+    def nylon_fibre(cls) -> MassDensity:
+        """
+        :return: The mass density of a nylon fibre, polyamide 6 and 6.6 alike, without
+            the air between the fibres of a yarn or fabric
+            :cite:`swicofil_properties_table`.
+        """
+        return cls(value=Quality.closed_range(lower=1140.0, upper=1140.0))
 
 
 @dataclass(kw_only=True)
@@ -352,39 +422,393 @@ class MaterialElasticity(PhysicsQuality):
         return cls(youngs_modulus=Quality.closed_range(lower=1.9e9, upper=5.81e9))
 
 
-# %% Outer coverings
+# %% Thickness
 
 
 @dataclass(kw_only=True)
-class PhysicalThickness(PhysicsQuality):
+class PhysicalThickness(PhysicalMeasure):
     """
-    How thick its bearer, the outer covering of an object such as the peel of a fruit or
-    the shell of an egg, is across its surface, in metres.
+    How thick its bearer, a sheet such as a fabric or the outer covering of an object
+    such as the peel of a fruit or the shell of an egg, is across its surface, in
+    metres.
     """
-
-    value: SimpleInterval
-    """
-    The thickness on :attr:`scale`: a single point when it was measured, or the range its
-    measurements spread over.
-    """
-
-    def __post_init__(self) -> None:
-        """
-        :raises QualityOutsideScale: If the value reaches beyond :attr:`scale`.
-        """
-        self._reject_value_outside_scale(value=self.value, scale=self.scale)
-
-    def __str__(self) -> str:
-        """
-        :return: The thickness in metres.
-        """
-        return self.value.verbalize(unit="m")
 
     @classproperty
-    def scale(cls) -> SimpleInterval:
+    def unit(cls) -> str:
+        return "m"
+
+    @classproperty
+    def cotton(cls) -> PhysicalThickness:
         """
-        :return: The thickness scale: every positive thickness.
+        :return: The thickness RGBench gives as the reference of the 22 cotton fabrics
+            it measured :cite:`hu2025rgbench`.
         """
-        return SimpleInterval.from_data(
-            lower=0.0, upper=float("inf"), left=Bound.OPEN, right=Bound.OPEN
-        )
+        return cls(value=Quality.closed_range(lower=0.00026, upper=0.00026))
+
+    @classproperty
+    def linen(cls) -> PhysicalThickness:
+        """
+        :return: The thickness RGBench gives as the reference of the 10 linen fabrics it
+            measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.00019, upper=0.00019))
+
+    @classproperty
+    def wool(cls) -> PhysicalThickness:
+        """
+        :return: The thickness RGBench gives as the reference of the 11 wool fabrics it
+            measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.00038, upper=0.00038))
+
+    @classproperty
+    def polyester(cls) -> PhysicalThickness:
+        """
+        :return: The thickness RGBench gives as the reference of the 17 polyester
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.00021, upper=0.00021))
+
+    @classproperty
+    def nylon(cls) -> PhysicalThickness:
+        """
+        :return: The thickness RGBench gives as the reference of the 5 nylon fabrics it
+            measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.00032, upper=0.00032))
+
+    @classproperty
+    def silk(cls) -> PhysicalThickness:
+        """
+        :return: The thickness RGBench gives as the reference of the 10 silk fabrics it
+            measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.00019, upper=0.00019))
+
+    @classproperty
+    def knit(cls) -> PhysicalThickness:
+        """
+        :return: The thickness RGBench gives as the reference of the 20 knitted fabrics
+            it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.0005, upper=0.0005))
+
+
+# %% Fabrics
+
+
+@dataclass(kw_only=True)
+class ArealDensity(PhysicalMeasure):
+    """
+    The mass per area of a sheet of its bearer's material, such as a fabric, in
+    kilograms per square metre :cite:`wikipedia_area_density`.
+    """
+
+    @classproperty
+    def unit(cls) -> str:
+        return "kg/m²"
+
+    @classproperty
+    def cotton(cls) -> ArealDensity:
+        """
+        :return: The areal density RGBench gives as the reference of the 22 cotton
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.17, upper=0.17))
+
+    @classproperty
+    def linen(cls) -> ArealDensity:
+        """
+        :return: The areal density RGBench gives as the reference of the 10 linen
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.071, upper=0.071))
+
+    @classproperty
+    def wool(cls) -> ArealDensity:
+        """
+        :return: The areal density RGBench gives as the reference of the 11 wool fabrics
+            it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.22, upper=0.22))
+
+    @classproperty
+    def polyester(cls) -> ArealDensity:
+        """
+        :return: The areal density RGBench gives as the reference of the 17 polyester
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.109, upper=0.109))
+
+    @classproperty
+    def nylon(cls) -> ArealDensity:
+        """
+        :return: The areal density RGBench gives as the reference of the 5 nylon fabrics
+            it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.135, upper=0.135))
+
+    @classproperty
+    def silk(cls) -> ArealDensity:
+        """
+        :return: The areal density RGBench gives as the reference of the 10 silk fabrics
+            it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.06, upper=0.06))
+
+    @classproperty
+    def knit(cls) -> ArealDensity:
+        """
+        :return: The areal density RGBench gives as the reference of the 20 knitted
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.19, upper=0.19))
+
+
+@dataclass(kw_only=True)
+class StretchStiffness(PhysicalMeasure):
+    """
+    How strongly a sheet of its bearer's material, such as a fabric, resists being
+    stretched in its plane: the force per width of the sheet that stretches it by its
+    own length, in newtons per metre.
+    """
+
+    @classproperty
+    def unit(cls) -> str:
+        return "N/m"
+
+    @classproperty
+    def cotton(cls) -> StretchStiffness:
+        """
+        :return: The stretch stiffness RGBench gives as the reference of the 22 cotton
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=1000.0, upper=1000.0))
+
+    @classproperty
+    def linen(cls) -> StretchStiffness:
+        """
+        :return: The stretch stiffness RGBench gives as the reference of the 10 linen
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=130.0, upper=130.0))
+
+    @classproperty
+    def wool(cls) -> StretchStiffness:
+        """
+        :return: The stretch stiffness RGBench gives as the reference of the 11 wool
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=380.0, upper=380.0))
+
+    @classproperty
+    def polyester(cls) -> StretchStiffness:
+        """
+        :return: The stretch stiffness RGBench gives as the reference of the 17
+            polyester fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=100.0, upper=100.0))
+
+    @classproperty
+    def nylon(cls) -> StretchStiffness:
+        """
+        :return: The stretch stiffness RGBench gives as the reference of the 5 nylon
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=65.0, upper=65.0))
+
+    @classproperty
+    def silk(cls) -> StretchStiffness:
+        """
+        :return: The stretch stiffness RGBench gives as the reference of the 10 silk
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=30.0, upper=30.0))
+
+    @classproperty
+    def knit(cls) -> StretchStiffness:
+        """
+        :return: The stretch stiffness RGBench gives as the reference of the 20 knitted
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=25.0, upper=25.0))
+
+
+@dataclass(kw_only=True)
+class BendingStiffness(PhysicalMeasure):
+    """
+    How strongly a sheet of its bearer's material, such as a fabric, resists bending, in
+    newton metres per radian, the unit RGBench measures it in :cite:`hu2025rgbench`.
+    """
+
+    @classproperty
+    def unit(cls) -> str:
+        return "N·m/rad"
+
+    @classproperty
+    def cotton(cls) -> BendingStiffness:
+        """
+        :return: The bending stiffness RGBench gives as the reference of the 22 cotton
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=2.8, upper=2.8))
+
+    @classproperty
+    def linen(cls) -> BendingStiffness:
+        """
+        :return: The bending stiffness RGBench gives as the reference of the 10 linen
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.5, upper=0.5))
+
+    @classproperty
+    def wool(cls) -> BendingStiffness:
+        """
+        :return: The bending stiffness RGBench gives as the reference of the 11 wool
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.65, upper=0.65))
+
+    @classproperty
+    def polyester(cls) -> BendingStiffness:
+        """
+        :return: The bending stiffness RGBench gives as the reference of the 17
+            polyester fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=1.7, upper=1.7))
+
+    @classproperty
+    def nylon(cls) -> BendingStiffness:
+        """
+        :return: The bending stiffness RGBench gives as the reference of the 5 nylon
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.1, upper=0.1))
+
+    @classproperty
+    def silk(cls) -> BendingStiffness:
+        """
+        :return: The bending stiffness RGBench gives as the reference of the 10 silk
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.15, upper=0.15))
+
+    @classproperty
+    def knit(cls) -> BendingStiffness:
+        """
+        :return: The bending stiffness RGBench gives as the reference of the 20 knitted
+            fabrics it measured :cite:`hu2025rgbench`.
+        """
+        return cls(value=Quality.closed_range(lower=0.2, upper=0.2))
+
+
+# %% Folds of garments
+
+
+class TShirtFold(StrEnum):
+    """
+    The folds of a T-shirt lying spread out, front or back up. Left and right are the
+    wearer's.
+    """
+
+    TWO_FOLD = "two_fold"
+    """
+    The top is laid down so the middle of the neck lies on the middle of the hem; then
+    on each side the collar point is laid onto the middle of the neck and the shoulder
+    onto the centre line.
+    """
+
+    SLEEVES_IN_BOTTOM_UP = "sleeves_in_bottom_up"
+    """
+    Each sleeve is folded onto the body over the line from its shoulder to the hem
+    corner below, then the bottom half is folded up onto the top: FoldNet's
+    *T-Shirt-1*.
+    """
+
+    SLEEVES_IN_SIDE_OVER = "sleeves_in_side_over"
+    """
+    Each sleeve is folded onto the body over the line from its shoulder to the hem
+    corner below, then the left half is folded over the centre line onto the right
+    half: FoldNet's *T-Shirt-2*.
+    """
+
+
+class HoodieFold(StrEnum):
+    """
+    The folds of a hoodie lying spread out.
+    """
+
+    SLEEVES_IN_TOP_DOWN = "sleeves_in_top_down"
+    """
+    Each sleeve is laid onto the body along the line from its shoulder to its armpit,
+    then the top of the hood onto the middle of the hem.
+    """
+
+
+class SleevelessTopFold(StrEnum):
+    """
+    The folds of a sleeveless top lying spread out.
+    """
+
+    SIDE_OVER_BOTTOM_UP = "side_over_bottom_up"
+    """
+    One half is laid onto the other along the middle line, then the hem up to the
+    shoulders, across the top.
+    """
+
+
+class TrousersFold(StrEnum):
+    """
+    The folds of trousers lying spread out.
+    """
+
+    LEG_OVER_BOTTOM_UP = "leg_over_bottom_up"
+    """
+    The hem of one leg is laid onto the hem of the other, then the stacked hems onto the
+    middle of the folded waistband.
+    """
+
+
+GarmentFold = TypeVar("GarmentFold", bound=Enum)
+
+
+@dataclass(kw_only=True)
+class FoldState(Quality, Generic[GarmentFold], SubClassSafeGeneric, ABC):
+    """
+    How a garment is folded: in one of the folds of its kind, or in none while it lies
+    spread out or crumpled. Each subclass binds the folds of one kind of garment.
+    """
+
+    fold: GarmentFold | None = None
+    """
+    The fold whose last step the garment lies after, or ``None`` while it lies in no
+    fold.
+    """
+
+
+@dataclass(kw_only=True)
+class TShirtFoldState(FoldState[TShirtFold]):
+    """
+    How a T-shirt is folded, in one of the :class:`TShirtFold`.
+    """
+
+
+@dataclass(kw_only=True)
+class HoodieFoldState(FoldState[HoodieFold]):
+    """
+    How a hoodie is folded, in one of the :class:`HoodieFold`.
+    """
+
+
+@dataclass(kw_only=True)
+class SleevelessTopFoldState(FoldState[SleevelessTopFold]):
+    """
+    How a sleeveless top is folded, in one of the :class:`SleevelessTopFold`.
+    """
+
+
+@dataclass(kw_only=True)
+class TrousersFoldState(FoldState[TrousersFold]):
+    """
+    How trousers are folded, in one of the :class:`TrousersFold`.
+    """

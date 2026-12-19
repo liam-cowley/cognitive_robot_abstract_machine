@@ -15,10 +15,13 @@ from semantic_digital_twin.semantic_annotations.qualities.relationship_marker im
     IsQualityRelationship,
 )
 from semantic_digital_twin.semantic_annotations.qualities.quality import (
+    ArealDensity,
+    BendingStiffness,
     MassDensity,
     MaterialElasticity,
     Ripeness,
     PhysicalThickness,
+    StretchStiffness,
 )
 from semantic_digital_twin.semantic_annotations.qualities.relationship import (
     HasQualities,
@@ -109,14 +112,15 @@ class HasMaterialElasticity(HasMassDensity, Mixin):
     """
 
 
-# %% Qualities of outer coverings
+# %% Qualities of sheets and outer coverings
 
 
 @dataclass(eq=False, kw_only=True)
 class HasPhysicalThickness(HasQualities, Mixin):
     """
-    A mixin class for semantic annotations that are the outer covering of an object,
-    such as the peel of a fruit or the shell of an egg.
+    A mixin class for semantic annotations that are thin across their surface: a sheet,
+    such as a cloth, or the outer covering of an object, such as the peel of a fruit or
+    the shell of an egg.
     """
 
     physical_thickness: PhysicalThickness | None = field(
@@ -126,4 +130,60 @@ class HasPhysicalThickness(HasQualities, Mixin):
     )
     """
     How thick the semantic annotation is, or ``None`` when that is unknown.
+    """
+
+
+# %% Qualities of fabrics
+
+
+@dataclass(eq=False, kw_only=True)
+class HasArealDensity(HasQualities, Mixin):
+    """
+    A mixin class for semantic annotations that are a sheet, such as a cloth, whose mass
+    is spread over its area.
+    """
+
+    areal_density: ArealDensity | None = field(
+        default=None,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    The mass per area of the semantic annotation, or ``None`` when that is unknown.
+    """
+
+
+@dataclass(eq=False, kw_only=True)
+class HasStretchStiffness(HasQualities, Mixin):
+    """
+    A mixin class for semantic annotations that are a sheet, such as a cloth, which
+    stretches in its plane.
+    """
+
+    stretch_stiffness: StretchStiffness | None = field(
+        default=None,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    How strongly the semantic annotation resists being stretched, or ``None`` when that
+    is unknown.
+    """
+
+
+@dataclass(eq=False, kw_only=True)
+class HasBendingStiffness(HasQualities, Mixin):
+    """
+    A mixin class for semantic annotations that are a sheet, such as a cloth, which
+    bends.
+    """
+
+    bending_stiffness: BendingStiffness | None = field(
+        default=None,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    How strongly the semantic annotation resists bending, or ``None`` when that is
+    unknown.
     """
