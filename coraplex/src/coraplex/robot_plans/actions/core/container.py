@@ -4,6 +4,8 @@ The actions that open and close a container by moving its handle.
 
 from __future__ import annotations
 
+import math
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -160,14 +162,24 @@ class MovesContainerByItsHandle(
 @dataclass(eq=False, repr=False, kw_only=True)
 class OpenAction(MovesContainerByItsHandle):
     """
-    Opens a container like object, driving its mechanism to its upper limit.
+    Opens a container like object, driving its mechanism to
+    :attr:`opened_joint_position`.
+    """
+
+    opened_joint_position: float = math.inf
+    """
+    The joint position, in meters or radians, the container's mechanism is driven to, or
+    its upper limit if that lies below.
     """
 
     def _create_mechanism_goal(self) -> MotionStatechartNode:
         return ArticulateGraspedMechanism(
             tip_link=self.arm.end_effector.tool_frame,
             environment_link=self.grasp_candidate.graspable.root,
-            goal_position=self.mechanism.dof.limits.upper.position,
+            goal_position=min(
+                self.opened_joint_position,
+                self.mechanism.dof.limits.upper.position,
+            ),
         )
 
 

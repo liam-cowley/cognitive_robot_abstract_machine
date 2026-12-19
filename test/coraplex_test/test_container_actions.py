@@ -11,6 +11,9 @@ import pytest
 
 from coraplex.robot_plans.actions.core.container import CloseAction, OpenAction
 from cramph.node import StatechartNode
+from giskardpy.motion_statechart.tasks.grasped_mechanism import (
+    ArticulateGraspedMechanism,
+)
 from giskardpy.motion_statechart.tasks.gripper import MoveGripper
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from semantic_digital_twin.datastructures.definitions import GripperState
@@ -64,6 +67,38 @@ def goals_of(step: StatechartNode) -> list[StatechartNode]:
     :return: The step and every node below it.
     """
     return [step, *step.descendants]
+
+
+# %% how far an opening drives the mechanism
+
+
+def test_an_opening_drives_the_mechanism_to_its_opened_joint_position(pr2_at_drawer):
+    """
+    An opening given a joint position below the mechanism's upper limit drives the
+    mechanism there, and one given none drives it to its upper limit.
+    """
+    world, robot, extensions, handle = pr2_at_drawer
+    arm = left_or_only_arm(robot)
+    grasp = GraspCandidate.from_body_origin(graspable=handle)
+    limits = handle.root.parent_connection.parent.parent_connection.dof.limits
+    halfway = (limits.lower.position + limits.upper.position) / 2
+    openings = [
+        OpenAction(grasp_candidate=grasp, arm=arm),
+        OpenAction(grasp_candidate=grasp, arm=arm, opened_joint_position=halfway),
+    ]
+
+    goal_positions = []
+    for opening in openings:
+        statechart_of(simulated_executor(extensions), opening)
+        [mechanism_goal] = [
+            node
+            for step in opening.nodes
+            for node in goals_of(step)
+            if isinstance(node, ArticulateGraspedMechanism)
+        ]
+        goal_positions.append(mechanism_goal.goal_position)
+
+    assert goal_positions == [limits.upper.position, halfway]
 
 
 # %% backing off the handle
