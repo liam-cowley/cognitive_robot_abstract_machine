@@ -444,6 +444,29 @@ class SceneBody(StrEnum):
     that it saw the basket, which a simulated run with perception acts on.
     """
 
+    FOLDING_TABLE = "folding_table"
+    """
+    The table of the Doing Laundry challenge the laundry is folded on.
+    """
+
+    FLAT_T_SHIRT = "flat_t_shirt"
+    """
+    The T-shirt lying flat on the folding table when the challenge starts, simulated as
+    cloth.
+    """
+
+    DRUM_FLOOR = "drum_floor"
+    """
+    A block filling the washing machine below its door opening, standing for the bottom
+    of its drum.
+    """
+
+    WASHED_T_SHIRT = "washed_t_shirt"
+    """
+    The T-shirt lying crumpled in the drum of the washing machine when the challenge
+    starts.
+    """
+
 
 @dataclass(kw_only=True)
 class CrumpledTShirt:
@@ -504,7 +527,7 @@ class CrumpledTShirt:
             underside.
         """
         surface = Mesh(
-            filename=str(GarmentFile.T_SHIRT),
+            filename=str(GarmentFile.T_SHIRT.path),
             scale=Scale(self.garment_scale, self.garment_scale, self.garment_scale),
         ).mesh
         surface.merge_vertices(merge_tex=True, merge_norm=True)

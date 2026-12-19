@@ -1,0 +1,14 @@
+{
+  "right_hem": [0.759, -0.300],
+  "right_armpit": [0.304, -0.285],
+  "right_sleeve_bottom": [0.339, -0.415],
+  "right_sleeve_top": [0.162, -0.493],
+  "right_shoulder": [0.034, -0.213],
+  "right_collar": [-0.003, -0.075],
+  "left_collar": [-0.003, 0.075],
+  "left_shoulder": [0.034, 0.217],
+  "left_sleeve_top": [0.157, 0.492],
+  "left_sleeve_bottom": [0.339, 0.417],
+  "left_armpit": [0.307, 0.282],
+  "left_hem": [0.759, 0.300]
+}
