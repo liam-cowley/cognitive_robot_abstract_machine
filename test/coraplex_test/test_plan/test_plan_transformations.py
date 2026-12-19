@@ -2006,6 +2006,29 @@ def test_the_gripper_releases_what_is_welded_to_it_right_after_opening_only(
     assert simulation.released_bodies == [end_effector.tool_frame]
 
 
+def test_a_handle_the_gripper_closes_on_is_not_welded(pr2_apartment_context):
+    """
+    A handle stays attached to what it opens, which turns or slides about its own joint
+    while the hand holds it, so a grasp on it welds nothing.
+    """
+    world, view, extensions = pr2_apartment_context
+    drawer = drawer_holding(world.get_semantic_annotations_by_type(Spoon)[0], world)
+    assert drawer.handle.root.has_collision()
+
+    grasp = GraspingAction(
+        grasp_candidate=GraspCandidate.from_body_origin(graspable=drawer.handle),
+        arm=view.right_arm,
+    )
+
+    plan = rewritten(
+        Sequence(nodes=[grasp]),
+        extensions,
+        [WeldWhatTheGripperTakes(simulation=WeldRecordingSimulation())],
+    )
+
+    assert steps_of(plan) == [grasp]
+
+
 def test_an_object_the_simulation_leaves_out_is_not_welded(pr2_apartment_context):
     """
     A body without collision geometry is not part of the simulation, so a grasp on it

@@ -77,6 +77,7 @@ from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
 from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
+from semantic_digital_twin.world_description.connections import Connection6DoF
 from semantic_digital_twin.world_description.world_entity import Body
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
@@ -846,8 +847,9 @@ class WeldWhatTheGripperTakes(SequentialInsertion[GraspingAction]):
     Welds what a gripper closed on to its tool frame in a running physics simulation.
 
     The weld comes right after the gripper closed, so the object is held whether or not
-    friction holds it; an object without collision geometry, which the simulation leaves
-    out, is not welded.
+    friction holds it. Only an object that moves freely is welded: not one without
+    collision geometry, which the simulation leaves out, nor one attached to another
+    body, such as a handle, which moves only as its joint lets it.
     """
 
     simulation: MujocoSim
@@ -861,7 +863,10 @@ class WeldWhatTheGripperTakes(SequentialInsertion[GraspingAction]):
 
     @called_positionally
     def is_applicable(self, plan_node: GraspingAction) -> bool:
-        return plan_node.grasp_candidate.graspable.root.has_collision()
+        graspable_root = plan_node.grasp_candidate.graspable.root
+        return graspable_root.has_collision() and isinstance(
+            graspable_root.parent_connection, Connection6DoF
+        )
 
     @called_positionally
     def anchor(self, plan_node: GraspingAction) -> StatechartNode:
