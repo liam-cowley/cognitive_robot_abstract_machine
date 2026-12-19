@@ -44,6 +44,9 @@ class KeepsRunning(SucceedsOnObservingTrue, StatechartNode):
     """
 
     def on_tick(self) -> ObservationStateValue | None:
+        """
+        Unlike :meth:`StatechartNode.on_tick`, observes nothing, so the node never ends.
+        """
         return None
 
 
@@ -59,6 +62,9 @@ class RecompileCounting(TickingExecutorExtension):
     """
 
     def after_recompile(self, *, executor: StatechartExecutor) -> None:
+        """
+        Counts the compile, on top of :meth:`TickingExecutorExtension.after_recompile`.
+        """
         self.recompile_count += 1
 
 
