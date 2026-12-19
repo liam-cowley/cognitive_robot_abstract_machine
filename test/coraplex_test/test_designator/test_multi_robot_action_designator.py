@@ -3147,6 +3147,26 @@ def test_fingers_sent_only_to_a_width_have_to_reach_it(
     assert not touching.goal.tolerate_finger_stall
 
 
+@pytest.mark.parametrize("tolerate_finger_stall", [True, False])
+def test_a_gripper_set_to_settle_for_stalled_fingers_tells_its_goal(
+    multiple_robot_apartment_context, tolerate_finger_stall: bool
+) -> None:
+    """
+    A gripper closing on what it pinches is done once its fingers stop on it only when
+    told to settle for stalled fingers.
+    """
+    _, robot, extensions = multiple_robot_apartment_context
+    end_effector = left_or_only_arm(robot).end_effector
+    closing = SetGripperAction(
+        gripper_configuration=end_effector.default_configuration(GripperState.CLOSE),
+        tolerate_finger_stall=tolerate_finger_stall,
+    )
+
+    statechart_of(physically_simulated_executor(extensions), closing)
+
+    assert closing.goal.tolerate_finger_stall is tolerate_finger_stall
+
+
 def test_fingers_sent_to_a_width_stand_that_far_apart(
     multiple_robot_apartment_context,
 ):

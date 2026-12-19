@@ -41,6 +41,7 @@ from giskardpy.motion_statechart.mixins import (
     HasGoalPoseParameter,
     HasMaxJointVelocityParameter,
     HasThresholdParameter,
+    HasTolerateFingerStallParameter,
     HasTwoFingerGripperParameter,
     HasWidthParameter,
 )
@@ -95,14 +96,20 @@ class MoveTorsoAction(SequentialAction, HasTorsoStateParameter, HasThresholdPara
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class SetGripperAction(OperatesGripper, GoalAction, HasGripperConfigurationParameter):
+class SetGripperAction(
+    OperatesGripper,
+    GoalAction,
+    HasGripperConfigurationParameter,
+    HasTolerateFingerStallParameter,
+):
     """
     Moves a gripper to the given configuration.
     """
 
     def create_goal(self) -> StatechartNode:
         return self.gripper_goal_type.create_gripper_goal(
-            configuration=self.gripper_configuration
+            configuration=self.gripper_configuration,
+            tolerate_finger_stall=self.tolerate_finger_stall,
         )
 
 
