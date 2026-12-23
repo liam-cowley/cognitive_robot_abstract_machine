@@ -10,4 +10,4 @@ export CRAM_ORM_BUILD=never CI=true
 export PYTHONPATH=$REPOSITORY:$(ls -d $REPOSITORY/*/src | tr '\n' ':')$PYTHONPATH
 PY=${PY:-~/.virtualenvs/liam-suturo-cram-env/bin/python}
 cd "$(dirname "$0")"
-exec systemd-run --user --scope -q -p MemoryMax=24G $PY keypoint_fold_demo.py "$@"
+exec systemd-run --user --scope -q -p MemoryMax=24G $PY ${DEMO:-keypoint_fold_demo.py} "$@"
