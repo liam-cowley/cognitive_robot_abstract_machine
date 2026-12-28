@@ -1072,9 +1072,13 @@ class NedoClothEngine(ClothEngine):
             Control(
                 body_current=surfaces[step],
                 body_next=surfaces[step + 1],
-                pin_targets=self._to_nedo_points(
-                    points=(1 - shares[step + 1]) * previous_points
-                    + shares[step + 1] * held_points
+                pin_targets=(
+                    self._to_nedo_points(
+                        points=(1 - shares[step + 1]) * previous_points
+                        + shares[step + 1] * held_points
+                    )
+                    if len(held_points)
+                    else None
                 ),
             )
             for step in range(step_count)
