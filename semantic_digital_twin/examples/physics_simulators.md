@@ -199,6 +199,19 @@ NedoClothEngine(
 )
 ```
 
+Fingers hold cloth in one of two ways. `pin_flex_vertices` fixes it to a body, however little
+the fingers squeeze. With `pushes_bodies=True` the cloth instead pushes back on what touches it:
+fingers that close with a limited force stop where cloth and motor balance, and friction alone
+carries the cloth, or lets it slip.
+
+```
+NedoClothEngine(
+    checkpoint_path=Path("nedo/checkpoints/2026-12-05.pt"),
+    pushes_bodies=True,
+    friction_of_bodies={"left_fingertip": 0.6, "right_fingertip": 0.6},
+)
+```
+
 Nothing else changes: `get_flex_vertex_positions`, `pin_flex_vertices` and
 `unpin_flex_vertices` work with either. NeDO is not installed along with the simulators:
 

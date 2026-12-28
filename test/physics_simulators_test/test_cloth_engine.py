@@ -172,6 +172,32 @@ def test_a_restored_state_continues_as_it_did(
     assert read_positions(simulator=simulator) == pytest.approx(first_run)
 
 
+def test_a_load_from_before_a_restored_state_ends_with_its_cause(
+    simulator: MujocoSimulator, engine: SinkingClothEngine
+) -> None:
+    """
+    The body a cloth pulled on when a state was captured is free again once the cloth is
+    let go after restoring that state.
+    """
+    model, data = simulator._mj_model, simulator._mj_data
+    pin_first_corner(simulator=simulator)
+    for _ in range(20):
+        simulator.step()
+    state = engine.capture_state()
+    data_then = mujoco.MjData(model)
+    mujoco.mj_copyData(data_then, model, data)
+    simulator.callbacks["unpin_flex_vertices"](flex_name="cloth")
+    for _ in range(20):
+        simulator.step()
+
+    mujoco.mj_copyData(data, model, data_then)
+    engine.restore_state(state=state, model=model, data=data)
+    assert data.xfrc_applied.any()
+    simulator.callbacks["unpin_flex_vertices"](flex_name="cloth")
+
+    assert not data.xfrc_applied.any()
+
+
 # %% holding
 
 
@@ -243,6 +269,25 @@ def test_an_unpinned_cloth_sinks_and_no_longer_pulls(
         SimulatorCallbackResult.ResultType.SUCCESS_AFTER_EXECUTION_ON_DATA
     )
     assert read_positions(simulator=simulator)[0, 2] < held_height
+    assert not simulator._mj_data.xfrc_applied.any()
+
+
+def test_a_load_from_before_the_scene_was_rebuilt_ends_with_its_cause(
+    simulator: MujocoSimulator,
+) -> None:
+    """
+    The body a cloth pulls on is freed even if the scene got another body meanwhile.
+    """
+    pin_first_corner(simulator=simulator)
+    for _ in range(20):
+        simulator.step()
+    specification = simulator._mj_spec
+    specification.body("hook").add_body(name="nail")
+    simulator._recompile()
+    simulator.step()
+
+    simulator.callbacks["unpin_flex_vertices"](flex_name="cloth")
+
     assert not simulator._mj_data.xfrc_applied.any()
 
 

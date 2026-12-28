@@ -90,6 +90,28 @@ class ClothGrip:
 
 
 @dataclass(eq=False, kw_only=True)
+class BodyLoad:
+    """
+    What cloth loads a body with.
+    """
+
+    body_id: int
+    """
+    The id of the body.
+    """
+
+    force: NDArray[numpy.float64]
+    """
+    The force in the world's axes, in newtons.
+    """
+
+    torque: NDArray[numpy.float64]
+    """
+    The torque around the body's centre of mass in the world's axes, in newton metres.
+    """
+
+
+@dataclass(eq=False, kw_only=True)
 class ClothState:
     """
     One moment of every cloth of an engine, from which :meth:`ClothEngine.restore_state`
@@ -116,6 +138,11 @@ class ClothState:
     What is held.
     """
 
+    loaded_body_ids: NDArray[numpy.int64]
+    """
+    The ids of the bodies cloth pulls on or pushes.
+    """
+
 
 # %% engines
 
@@ -126,7 +153,7 @@ class ClothEngine(ABC):
     Simulates the cloths of a MuJoCo scene, pushed and held by the scene's bodies.
 
     .. note:: The external force MuJoCo applies to a body, ``xfrc_applied``, belongs to
-        the engine while that body holds cloth.
+        the engine while cloth pulls on or pushes that body.
     """
 
     step_size: float
@@ -158,6 +185,15 @@ class ClothEngine(ABC):
     grips: list[ClothGrip] = field(init=False, default_factory=list)
     """
     What bodies hold of the cloths.
+    """
+
+    _loaded_body_ids: NDArray[numpy.int64] = field(
+        init=False,
+        repr=False,
+        default_factory=lambda: numpy.empty(0, dtype=numpy.int64),
+    )
+    """
+    The ids of the bodies cloth pulled on or pushed last.
     """
 
     _prepared_model: mujoco.MjModel | None = field(init=False, repr=False, default=None)
@@ -197,6 +233,7 @@ class ClothEngine(ABC):
                 positions=positions,
                 velocities=numpy.zeros_like(positions),
                 grips=[],
+                loaded_body_ids=numpy.empty(0, dtype=numpy.int64),
             ),
             model=model,
             data=data,
@@ -217,7 +254,7 @@ class ClothEngine(ABC):
             return
         self._simulate(model=model, data=data, step_count=step_count)
         self.simulated_time += step_count * self.step_size
-        self._pull_on_holders(model=model, data=data)
+        self._load_bodies(model=model, data=data)
         self.show_cloth(model=model, data=data)
 
     def show_cloth(self, *, model: mujoco.MjModel, data: mujoco.MjData) -> None:
@@ -295,28 +332,64 @@ class ClothEngine(ABC):
         :raises ClothNotFoundError: If the engine simulates no such cloth.
         """
         self.vertices_of(cloth_name=cloth_name)
-        for grip in self.grips:
-            data.xfrc_applied[model.body(grip.body_name).id] = 0.0
+        data.xfrc_applied[self._loaded_body_ids] = 0.0
         self.grips = [grip for grip in self.grips if grip.cloth_name != cloth_name]
         self._apply_grips()
 
-    def _pull_on_holders(self, *, model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    def _load_bodies(self, *, model: mujoco.MjModel, data: mujoco.MjData) -> None:
         """
-        Let the cloth pull on the bodies holding it.
+        Let the cloth pull on the bodies holding it and push those it touches.
 
         :param model: The model holding the bodies.
         :param data: The state they are in.
         """
+        data.xfrc_applied[self._loaded_body_ids] = 0.0
+        loads = [
+            *self._compute_grip_loads(model=model, data=data),
+            *self._compute_contact_loads(model=model, data=data),
+        ]
+        self._loaded_body_ids = numpy.array(
+            [load.body_id for load in loads], dtype=numpy.int64
+        )
+        for load in loads:
+            data.xfrc_applied[load.body_id, :3] += load.force
+            data.xfrc_applied[load.body_id, 3:] += load.torque
+
+    def _compute_grip_loads(
+        self, *, model: mujoco.MjModel, data: mujoco.MjData
+    ) -> list[BodyLoad]:
+        """
+        :param model: The model holding the bodies.
+        :param data: The state they are in.
+        :return: What the cloth pulls with on the body of each of :attr:`grips`.
+        """
         if not self.grips:
-            return
-        body_ids = [model.body(grip.body_name).id for grip in self.grips]
-        data.xfrc_applied[body_ids] = 0.0
+            return []
         grip_ends = numpy.cumsum([len(grip.vertices) for grip in self.grips])
         forces_of_grips = numpy.split(self._compute_grip_forces(), grip_ends[:-1])
-        for grip, body_id, forces in zip(self.grips, body_ids, forces_of_grips):
+        loads = []
+        for grip, forces in zip(self.grips, forces_of_grips):
+            body_id = model.body(grip.body_name).id
             levers = self.positions[grip.vertices] - data.xipos[body_id]
-            data.xfrc_applied[body_id, :3] += forces.sum(axis=0)
-            data.xfrc_applied[body_id, 3:] += numpy.cross(levers, forces).sum(axis=0)
+            loads.append(
+                BodyLoad(
+                    body_id=body_id,
+                    force=forces.sum(axis=0),
+                    torque=numpy.cross(levers, forces).sum(axis=0),
+                )
+            )
+        return loads
+
+    def _compute_contact_loads(
+        self, *, model: mujoco.MjModel, data: mujoco.MjData
+    ) -> list[BodyLoad]:
+        """
+        :param model: The model holding the bodies.
+        :param data: The state they are in.
+        :return: What the cloth pushes the bodies with that it touches, which is nothing
+            for an engine that does not compute it.
+        """
+        return []
 
     def capture_state(self) -> ClothState:
         """
@@ -327,6 +400,7 @@ class ClothEngine(ABC):
             positions=self.positions.copy(),
             velocities=self.velocities.copy(),
             grips=list(self.grips),
+            loaded_body_ids=self._loaded_body_ids.copy(),
         )
 
     def restore_state(
@@ -344,6 +418,7 @@ class ClothEngine(ABC):
         self.velocities = state.velocities.copy()
         self.grips = list(state.grips)
         self._prepare_for(model=model, data=data)
+        self._loaded_body_ids = state.loaded_body_ids.copy()
 
     def _prepare_for(self, *, model: mujoco.MjModel, data: mujoco.MjData) -> None:
         """
@@ -353,9 +428,31 @@ class ClothEngine(ABC):
         :param model: The model whose geoms push the cloths.
         :param data: The state the model is in.
         """
+        if self._prepared_model is not None and model is not self._prepared_model:
+            self._loaded_body_ids = self._find_loaded_bodies(model=model)
         self._prepared_model = model
         self._prepare(model=model, data=data)
         self.show_cloth(model=model, data=data)
+
+    def _find_loaded_bodies(self, *, model: mujoco.MjModel) -> NDArray[numpy.int64]:
+        """
+        :param model: A model replacing the one the engine last got ready for.
+        :return: The ids in that model of the bodies cloth pulled on or pushed last, as
+            far as it still holds them. A body without a name keeps its id.
+        """
+        names = [
+            self._prepared_model.body(body_id).name for body_id in self._loaded_body_ids
+        ]
+        body_ids = numpy.array(
+            [
+                mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+                if name
+                else body_id
+                for name, body_id in zip(names, self._loaded_body_ids)
+            ],
+            dtype=numpy.int64,
+        )
+        return body_ids[(body_ids >= 0) & (body_ids < model.nbody)]
 
     @abstractmethod
     def _prepare(self, *, model: mujoco.MjModel, data: mujoco.MjData) -> None:

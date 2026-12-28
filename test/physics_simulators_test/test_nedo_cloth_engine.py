@@ -97,6 +97,33 @@ def simulate(
     specification.add_key(name="home")
     if table is not None:
         specification.worldbody.add_geom(name="table", **table)
+    return start_simulator(
+        tmp_path=tmp_path,
+        specification=specification,
+        cloths=cloths,
+        cloth_engine=nedo_cloth_engine.NedoClothEngine(
+            checkpoint_path=Path(checkpoint),
+            friction_of_bodies=(
+                {} if table_friction is None else {"world": table_friction}
+            ),
+        ),
+    )
+
+
+def start_simulator(
+    *,
+    tmp_path: Path,
+    specification: mujoco.MjSpec,
+    cloths: list[ClothMesh],
+    cloth_engine: nedo_cloth_engine.NedoClothEngine,
+) -> MujocoSimulator:
+    """
+    :param tmp_path: Where the scene is written.
+    :param specification: The scene without its cloths.
+    :param cloths: The cloths to add to it.
+    :param cloth_engine: What simulates them.
+    :return: A running simulator of the scene.
+    """
     for cloth in cloths:
         specification.add_flex(
             name=cloth.name,
@@ -112,15 +139,7 @@ def simulate(
     scene = tmp_path / "scene.xml"
     specification.to_file(str(scene))
     simulator = MujocoSimulator(_headless=True, _step_size=2e-3, file_path=str(scene))
-    simulator.load_cloth_engine(
-        cloth_engine=nedo_cloth_engine.NedoClothEngine(
-            checkpoint_path=Path(checkpoint),
-            friction_of_bodies=(
-                {} if table_friction is None else {"world": table_friction}
-            ),
-        ),
-        cloths=cloths,
-    )
+    simulator.load_cloth_engine(cloth_engine=cloth_engine, cloths=cloths)
     simulator.start(simulate_in_thread=False, render_in_thread=False)
     return simulator
 
@@ -385,6 +404,95 @@ def test_a_finger_pushes_cloth_only_once_it_has_let_go_and_left(
     simulator.stop()
 
 
+# %% gripping by friction
+
+
+def pinch_sheet(*, tmp_path: Path, force: float) -> MujocoSimulator:
+    """
+    :param tmp_path: Where the scene is written.
+    :param force: What each of two jaws closes with, in newtons.
+    :return: A simulator in which they closed on the edge of a sheet for a second, whose
+        table then dropped away.
+    """
+    cloth = create_sheet(subdivisions=6)
+    specification = mujoco.MjSpec()
+    for name, direction in (("upper", 1), ("lower", -1)):
+        jaw = specification.worldbody.add_body(
+            name=name, pos=[0.14, 0, 1.0 + direction * 0.012], gravcomp=1
+        )
+        jaw.add_joint(
+            name=name,
+            type=mujoco.mjtJoint.mjJNT_SLIDE,
+            axis=[0, 0, -direction],
+            damping=200,
+        )
+        jaw.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.01, 0.01, 0.01], mass=1.0)
+        motor = specification.add_actuator(
+            name=name, target=name, trntype=mujoco.mjtTrn.mjTRN_JOINT
+        )
+        motor.gainprm[0] = 1
+    table = specification.worldbody.add_body(
+        name="table", mocap=True, pos=[-0.05, 0, 0.985]
+    )
+    table.add_geom(
+        type=mujoco.mjtGeom.mjGEOM_BOX,
+        size=[0.15, 0.2, 0.01],
+        contype=2,
+        conaffinity=2,
+    )
+    specification.add_key(name="home")
+    simulator = start_simulator(
+        tmp_path=tmp_path,
+        specification=specification,
+        cloths=[cloth],
+        cloth_engine=nedo_cloth_engine.NedoClothEngine(
+            checkpoint_path=Path(checkpoint), pushes_bodies=True
+        ),
+    )
+    simulator._mj_data.ctrl[:] = force
+    advance(simulator=simulator, seconds=1.0)
+    simulator._mj_data.mocap_pos[0, 2] = 0.0
+    return simulator
+
+
+def test_jaws_hold_cloth_by_friction(tmp_path: Path) -> None:
+    """
+    Cloth pushes both jaws back as hard as their motors close them, and hangs between
+    them once nothing else carries it.
+    """
+    force = 5.0
+    simulator = pinch_sheet(tmp_path=tmp_path, force=force)
+    engine = simulator.cloth_engine
+    for name, direction in (("upper", 1), ("lower", -1)):
+        assert engine.pressing_force(body_name=name) == pytest.approx(
+            [0, 0, direction * force], abs=0.1 * force
+        )
+
+    held = numpy.linalg.norm(engine.positions - [0.14, 0, 1.0], axis=1).argmin()
+    start = engine.positions[held]
+    advance(simulator=simulator, seconds=1.0)
+
+    assert engine.positions[held] == pytest.approx(start, abs=0.01)
+    assert engine.positions[:, 2].min() < 0.85
+    simulator.stop()
+
+
+def test_cloth_slips_out_of_a_weak_grip(tmp_path: Path) -> None:
+    """
+    Jaws whose friction carries less than the weight of the sheet lose it.
+    """
+    engine_friction = 0.5
+    weight = 9.81 * create_sheet().areal_density * 0.3**2
+    simulator = pinch_sheet(
+        tmp_path=tmp_path, force=0.2 * weight / (2 * engine_friction)
+    )
+
+    advance(simulator=simulator, seconds=1.0)
+
+    assert simulator.cloth_engine.positions[:, 2].max() < 0.9
+    simulator.stop()
+
+
 # %% weight and stiffness
 
 
@@ -496,7 +604,7 @@ def test_bending_takes_the_energy_of_the_cloths_rigidity(
         ],
         axis=1,
     )
-    positions = engine._to_nedo_points(rolled)
+    positions = engine._to_nedo_points(points=rolled)
 
     _, terms = engine._solver.energy.evaluate(
         positions, positions, positions, cloth_pairs=None
@@ -521,7 +629,7 @@ def test_waves_in_the_cloth_die_out(tmp_path: Path) -> None:
     wave = numpy.cos(wave_number * (cloth.vertices[:, 0] + 0.15))
     common_velocity = 0.5
     engine._state.velocity = engine._to_tensor(
-        numpy.stack([0 * wave, wave + common_velocity, 0 * wave], axis=1)
+        values=numpy.stack([0 * wave, wave + common_velocity, 0 * wave], axis=1)
     )
     masses = engine._model.vertex_mass.double()
     momentum = masses @ engine._state.velocity.double()

@@ -33,11 +33,12 @@ from nedo.nn.network import LearnedOptimizer
 from nedo.solver.solver import Solver
 from nedo.state import ContactPlanes, Control, State
 from nedo.warp_utils import warp_stream
+from krrood.patterns.called_positionally import called_positionally
 from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 from typing_extensions import Any
 
-from physics_simulators.cloth_engine import ClothEngine
+from physics_simulators.cloth_engine import BodyLoad, ClothEngine
 from physics_simulators.exceptions import (
     ClothPassesThroughItselfError,
     ClothSimulationDivergedError,
@@ -291,6 +292,7 @@ class EnergyWithFrictionOfColliders(Energy):
         """
         super().__init__(self.cloth_model, self.solver_configuration)
 
+    @called_positionally
     def gradient(
         self,
         candidate: torch.Tensor,
@@ -343,9 +345,9 @@ class NedoClothEngine(ClothEngine):
 
     .. warning:: NeDO's authors ask to use its trained weights for research only.
 
-    .. note:: The cloth pulls on the body holding it, but does not push back on what it
-        merely touches. The fingers holding cloth pass through it until they are clear
-        of it again.
+    .. note:: The cloth pulls on the body holding it, but pushes back on what it merely
+        touches only with :attr:`pushes_bodies`. The fingers holding cloth pass through
+        it until they are clear of it again.
     """
 
     checkpoint_path: Path
@@ -460,9 +462,28 @@ class NedoClothEngine(ClothEngine):
     How much real time simulating the cloth has taken, in seconds.
     """
 
+    pushes_bodies: bool = False
+    """
+    Whether the cloth pushes back on what it touches, so that fingers closing with a
+    limited force hold it by friction.
+
+    .. warning:: The push lasts for a whole :attr:`step_size`, which makes light bodies
+        tremble whose joints have little damping.
+    """
+
     _network: LearnedOptimizer = field(init=False, repr=False)
     """
     The trained solver.
+    """
+
+    _last_displacements: torch.Tensor = field(init=False, repr=False)
+    """
+    How far each vertex moved in the last step.
+    """
+
+    _geom_poses_one_step_ago: NDArray[numpy.float64] = field(init=False, repr=False)
+    """
+    Where every geom was before the last step, see :meth:`_poses_of_every_geom`.
     """
 
     _origin: NDArray[numpy.float64] = field(init=False, repr=False)
@@ -585,15 +606,17 @@ class NedoClothEngine(ClothEngine):
         self._separate_layers()
         self._origin = self.positions.mean(axis=0)
         self._geom_poses = self._poses_of_every_geom(data=data)
+        self._geom_poses_one_step_ago = self._geom_poses
         self._holding_geom_ids = numpy.empty(0, dtype=numpy.int64)
         self._model = self._describe_cloths()
         surface = trimesh.Trimesh(self.positions, self._triangles, process=False)
         self._neighbours = torch.tensor(surface.edges_unique, device=self.device)
         self._mean_edge_length = float(surface.edges_unique_length.mean())
         self._state = State(
-            self._to_nedo_points(self.positions),
-            self._to_tensor(self.velocities @ self.nedo_R_world.T),
+            self._to_nedo_points(points=self.positions),
+            self._to_tensor(values=self.velocities @ self.nedo_R_world.T),
         )
+        self._last_displacements = self._state.velocity * self.step_size
         self._choose_colliders(model=model, data=data, distance=self.collider_distance)
 
     def _choose_colliders(
@@ -612,7 +635,7 @@ class NedoClothEngine(ClothEngine):
         self._colliders = SceneColliders.from_geoms(
             model=model, geom_ids=numpy.setdiff1d(near, self._holding_geom_ids)
         )
-        self._collider_vertices = self._to_tensor(self._colliders.vertices)
+        self._collider_vertices = self._to_tensor(values=self._colliders.vertices)
         self._collider_vertex_owners = torch.as_tensor(
             self._colliders.vertex_owners, device=self.device
         )
@@ -639,7 +662,7 @@ class NedoClothEngine(ClothEngine):
         """
         rest = numpy.concatenate([cloth.vertices for cloth in self.cloths])
         model = ModelBuilder(
-            self._to_nedo_points(rest),
+            self._to_nedo_points(points=rest),
             torch.as_tensor(self._triangles, dtype=torch.long, device=self.device),
         ).build(
             Material(
@@ -798,7 +821,7 @@ class NedoClothEngine(ClothEngine):
             - self.friction
             for geom_id in self._colliders.geom_ids
         ]
-        return self._to_tensor(numpy.array(differences)[self._surface_owners])
+        return self._to_tensor(values=numpy.array(differences)[self._surface_owners])
 
     @property
     def _surface_owners(self) -> NDArray[numpy.int64]:
@@ -886,6 +909,10 @@ class NedoClothEngine(ClothEngine):
                 step_count=step_count,
             ),
         )
+        self._last_displacements = self._state.velocity * self.step_size
+        self._geom_poses_one_step_ago = (
+            previous_poses + (step_count - 1) * self._geom_poses
+        ) / step_count
         self._even_out_velocities(duration=step_count * self.step_size)
         self._read_state(step_count=step_count)
         self.computing_time += time.perf_counter() - start
@@ -1046,7 +1073,7 @@ class NedoClothEngine(ClothEngine):
                 body_current=surfaces[step],
                 body_next=surfaces[step + 1],
                 pin_targets=self._to_nedo_points(
-                    (1 - shares[step + 1]) * previous_points
+                    points=(1 - shares[step + 1]) * previous_points
                     + shares[step + 1] * held_points
                 ),
             )
@@ -1058,8 +1085,10 @@ class NedoClothEngine(ClothEngine):
         :param poses: The pose of each collider, see :meth:`_poses_of_every_geom`.
         :return: Where NeDO finds the vertices of the colliders.
         """
-        rotations = self._to_tensor(self.nedo_R_world @ poses[:, :9].reshape(-1, 3, 3))
-        translations = self._to_nedo_points(poses[:, 9:])
+        rotations = self._to_tensor(
+            values=self.nedo_R_world @ poses[:, :9].reshape(-1, 3, 3)
+        )
+        translations = self._to_nedo_points(points=poses[:, 9:])
         owners = self._collider_vertex_owners
         return (
             torch.einsum("vij,vj->vi", rotations[owners], self._collider_vertices)
@@ -1119,32 +1148,96 @@ class NedoClothEngine(ClothEngine):
             cloth pressed firmly but can double the force of cloth that merely lies
             there.
         """
-        body_id = self._prepared_model.body(body_name).id
         is_of_body = (
-            self._prepared_model.geom_bodyid[self._colliders.geom_ids] == body_id
+            self._body_ids_of_surfaces == self._prepared_model.body(body_name).id
         )
-        if self._collider_query is None or not is_of_body.any():
+        if not is_of_body.any():
             return numpy.zeros(3)
-        surface = self._place_colliders(
-            poses=self._geom_poses[self._colliders.geom_ids]
-        )
+        planes, loads = self._compute_contacts()
+        forces = -(loads[..., None] * planes.collision_normals).sum(dim=0)
+        return self._to_world_vectors(vectors=forces)[is_of_body].sum(axis=0)
+
+    @property
+    def _body_ids_of_surfaces(self) -> NDArray[numpy.int64]:
+        """
+        The id of the body each connected surface of the colliders belongs to.
+        """
+        if self._collider_query is None:
+            return numpy.empty(0, dtype=numpy.int64)
+        geom_ids = self._colliders.geom_ids[self._surface_owners]
+        return self._prepared_model.geom_bodyid[geom_ids]
+
+    def _compute_contacts(self) -> tuple[ContactPlanes, torch.Tensor]:
+        """
+        :return: Where each vertex is closest to each connected surface of the
+            colliders, and the force they push each other away with, in newtons.
+        """
+        geom_ids = self._colliders.geom_ids
+        surfaces = [
+            self._place_colliders(poses=poses[geom_ids])
+            for poses in (self._geom_poses, self._geom_poses_one_step_ago)
+        ]
         positions = self._state.positions
         planes = self._collider_query.allocate_planes(len(positions), self.device)
         self._collider_query.query_into(
-            positions, surface, surface, planes, max_dist=self.contact_distance
+            positions, *surfaces, planes, max_dist=self.contact_distance
         )
         gaps = (
             (positions[:, None] - planes.collision_points) * planes.collision_normals
         ).sum(dim=-1)
         penetrations = (self.contact_distance - gaps).clamp_min(0)
-        loads = self.contact_stiffness * penetrations.square() / self.contact_distance
-        forces = -(loads[..., None] * planes.collision_normals).sum(dim=0)
-        pushed = is_of_body[self._surface_owners]
-        return forces.double().cpu().numpy()[pushed].sum(axis=0) @ self.nedo_R_world
+        return planes, (
+            self.contact_stiffness * penetrations.square() / self.contact_distance
+        )
+
+    def _compute_contact_loads(
+        self, *, model: mujoco.MjModel, data: mujoco.MjData
+    ) -> list[BodyLoad]:
+        """
+        Differs from the base in computing what the cloth pushes with, if
+        :attr:`pushes_bodies`.
+        """
+        body_ids = self._body_ids_of_surfaces
+        can_move = model.body_weldid[body_ids] != 0
+        if not (self.pushes_bodies and can_move.any()):
+            return []
+        planes, loads = self._compute_contacts()
+        forces = self._compute_drag(planes=planes, loads=loads)
+        forces -= loads[..., None] * planes.collision_normals
+        centres = self._to_nedo_points(points=data.xipos[body_ids])
+        torques = torch.linalg.cross(planes.collision_points - centres, forces)
+        return [
+            BodyLoad(body_id=int(body_id), force=force, torque=torque)
+            for body_id, force, torque in zip(
+                body_ids[can_move],
+                self._to_world_vectors(vectors=forces.sum(dim=0))[can_move],
+                self._to_world_vectors(vectors=torques.sum(dim=0))[can_move],
+            )
+        ]
+
+    def _compute_drag(
+        self, *, planes: ContactPlanes, loads: torch.Tensor
+    ) -> torch.Tensor:
+        """
+        :param planes: Where each vertex is closest to each connected surface of the
+            colliders.
+        :param loads: The force they push each other away with, in newtons.
+        :return: The friction each vertex drags each surface along with, in newtons in
+            NeDO's frame.
+        """
+        normals = planes.collision_normals
+        slip = self._last_displacements[:, None] - planes.collision_displacement
+        slip = slip - (slip * normals).sum(dim=-1, keepdim=True) * normals
+        distance = slip.norm(dim=-1).clamp_min(1e-12)
+        # fades out the way NeDO's own friction does
+        ratio = (distance / (self.friction_fading_speed * self.step_size)).clamp_max(1)
+        coefficients = self.friction + self._friction_differences()
+        drag = coefficients * loads * ratio * (2 - ratio) / distance
+        return drag[..., None] * slip
 
     # %% between the world and NeDO
 
-    def _to_tensor(self, values: NDArray[numpy.float64]) -> torch.Tensor:
+    def _to_tensor(self, *, values: NDArray[numpy.float64]) -> torch.Tensor:
         """
         :param values: Any numbers.
         :return: The same on the GPU, in NeDO's precision.
@@ -1153,9 +1246,16 @@ class NedoClothEngine(ClothEngine):
             numpy.ascontiguousarray(values), dtype=torch.float32, device=self.device
         )
 
-    def _to_nedo_points(self, points: NDArray[numpy.float64]) -> torch.Tensor:
+    def _to_world_vectors(self, *, vectors: torch.Tensor) -> NDArray[numpy.float64]:
+        """
+        :param vectors: Vectors in NeDO's frame.
+        :return: The same in the world's axes.
+        """
+        return vectors.double().cpu().numpy() @ self.nedo_R_world
+
+    def _to_nedo_points(self, *, points: NDArray[numpy.float64]) -> torch.Tensor:
         """
         :param points: Points in the world.
         :return: The same points where NeDO computes with them.
         """
-        return self._to_tensor((points - self._origin) @ self.nedo_R_world.T)
+        return self._to_tensor(values=(points - self._origin) @ self.nedo_R_world.T)
