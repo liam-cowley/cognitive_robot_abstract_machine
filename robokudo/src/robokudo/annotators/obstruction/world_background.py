@@ -82,6 +82,12 @@ class WorldBackground(BackgroundSource):
     How many color image pixels in a row and in a column share a ray into the world.
     """
 
+    visible_ray_step: int = 4
+    """
+    Of how many rays in a row and in a column one is traced where nothing is obstructed,
+    which only tells the colors of the bodies.
+    """
+
     depth_tolerance: float = 0.03
     """
     How far the depth measured at a pixel may be from that of the body there for the
@@ -103,7 +109,9 @@ class WorldBackground(BackgroundSource):
     ) -> BackgroundPicture:
         height, width = is_obstructed.shape
         view = self.view_without_robots(
-            camera_observation=cas.require_camera_observation(), world=world
+            camera_observation=cas.require_camera_observation(),
+            world=world,
+            is_obstructed=is_obstructed,
         ).enlarged(width=width, height=height)
         measured = RegisteredDepthImage.from_cas(cas=cas).depth_of_color_pixels()
         shows_body = ~is_obstructed & (
@@ -127,11 +135,17 @@ class WorldBackground(BackgroundSource):
         )
 
     def view_without_robots(
-        self, *, camera_observation: CameraObservation, world: World
+        self,
+        *,
+        camera_observation: CameraObservation,
+        world: World,
+        is_obstructed: npt.NDArray[np.bool_],
     ) -> WorldView:
         """
         :param camera_observation: The camera and where it was, with a pose.
         :param world: The world to look into.
+        :param is_obstructed: Which color image pixels need a ray each; of the others only
+            some get one.
         :return: What the camera would see of the world without its robots, one pixel for
             each :attr:`pixel_step` color image pixels.
         """
@@ -148,9 +162,20 @@ class WorldBackground(BackgroundSource):
             ),
             camera_model=camera_model,
         )
+        columns, rows = rays.pixel_coordinates.T
+        is_needed = cv2.resize(
+            is_obstructed.astype(np.uint8) * np.iinfo(np.uint8).max,
+            (camera_model.resolution.width, camera_model.resolution.height),
+            interpolation=cv2.INTER_AREA,
+        )[rows, columns].astype(bool) | (
+            (columns % self.visible_ray_step == 0) & (rows % self.visible_ray_step == 0)
+        )
+        origins = rays.origin_points[is_needed]
+        directions = rays.direction_vectors[is_needed]
+        pixels = rays.pixel_coordinates[is_needed]
         hits = self._ray_tracer.ray_test(
-            origin_points=rays.origin_points,
-            target_points=rays.origin_points + rays.direction_vectors,
+            origin_points=origins,
+            target_points=origins + directions,
             multiple_hits=True,
         )
         robot_bodies = self._robot_bodies(world=world)
@@ -160,15 +185,15 @@ class WorldBackground(BackgroundSource):
         )
         depths = OpticalAxisDepthMode().hit_depth(
             hit_points=np.asarray(hits.hit_points).reshape(-1, 3),
-            ray_origins=rays.origin_points[hits.ray_indices],
-            ray_directions=rays.direction_vectors[hits.ray_indices],
+            ray_origins=origins[hits.ray_indices],
+            ray_directions=directions[hits.ray_indices],
             world_T_camera=HomogeneousTransformationMatrix3Dimensional(
                 self._ray_tracer.scene.camera_transform
             ),
         )
         usable = np.flatnonzero(is_background & (depths > 0))
         farthest_first = usable[np.argsort(-depths[usable])]
-        columns, rows = rays.pixel_coordinates[hits.ray_indices[farthest_first]].T
+        columns, rows = pixels[hits.ray_indices[farthest_first]].T
         shape = (camera_model.resolution.height, camera_model.resolution.width)
         view = WorldView(
             body_indices=np.full(shape, -1, dtype=np.int32),

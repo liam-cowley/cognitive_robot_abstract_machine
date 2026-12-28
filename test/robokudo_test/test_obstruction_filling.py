@@ -198,6 +198,28 @@ def test_something_far_from_the_robot_is_kept(
     np.testing.assert_array_equal(cas.color_image, scene.color_image())
 
 
+def test_the_border_of_an_obstruction_is_not_remembered(
+    scene: ArmOverClothScene, perception_world: World
+) -> None:
+    """
+    Pixels right beside what was found may still show it, as when it moves, and are not
+    taken for the surface.
+    """
+    surface = RememberedSurface(untrusted_margin=8)
+    narrow = np.zeros((scene.image_size, scene.image_size), dtype=bool)
+    inside(image=narrow, region=scene.arm_region, margin=5)[:] = True
+    cas = cas_with_table(scene=scene)
+    [table] = cas.annotations
+
+    background = surface.background(
+        cas=cas, plane=table, is_obstructed=narrow, world=perception_world
+    )
+
+    assert not inside(image=background.is_known, region=scene.arm_region).any()
+    left, top, _, _ = scene.arm_region.get_corner_points()
+    assert background.is_known[top, left - 2 * surface.untrusted_margin]
+
+
 def test_a_table_at_another_height_is_not_filled_from_the_first(
     scene: ArmOverClothScene, perception_world: World
 ) -> None:

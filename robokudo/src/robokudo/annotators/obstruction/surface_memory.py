@@ -373,6 +373,12 @@ class RememberedSurface(BackgroundSource):
        What moved while it was hidden is shown where it was before.
     """
 
+    untrusted_margin: int = 10
+    """
+    How far around an obstruction pixels are not remembered, in color image pixels, as
+    they may still show it.
+    """
+
     _memory: SurfaceMemory | None = field(init=False, default=None, repr=False)
     """
     What was seen of the surface looked at so far.
@@ -395,9 +401,13 @@ class RememberedSurface(BackgroundSource):
         heights = rays.heights(depth=depth)
         # what the camera could not measure is taken to lie on the surface
         heights[depth == 0] = 0.0
+        width = 2 * self.untrusted_margin + 1
+        is_untrusted = cv2.dilate(
+            is_obstructed.astype(np.uint8), np.ones((width, width), dtype=np.uint8)
+        )
         memory.remember(
             picture=SurfacePicture(
-                color=cas.color_image, heights=heights, is_known=~is_obstructed
+                color=cas.color_image, heights=heights, is_known=is_untrusted == 0
             ),
             camera_observation=observation,
         )
