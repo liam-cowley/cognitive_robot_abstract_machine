@@ -7,6 +7,7 @@ from __future__ import annotations
 # %% Imports
 from dataclasses import dataclass, replace
 
+import cv2
 import numpy as np
 from krrood.patterns.classproperty import classproperty
 from krrood_spatial_math.spatial_types import (
@@ -267,6 +268,19 @@ class RegisteredDepthImage:
                 depth,
             ]
         )
+
+    def depth_of_color_pixels(self) -> npt.NDArray[np.float32]:
+        """
+        :return: How far away each color image pixel lies along the optical axis, in
+            metres, by row and column, zero where the camera measured nothing.
+        """
+        height, width = self.depth_image.shape[:2]
+        size = (
+            round(width / self.color_to_depth_ratio.horizontal),
+            round(height / self.color_to_depth_ratio.vertical),
+        )
+        depth = cv2.resize(self.depth_image, size, interpolation=cv2.INTER_NEAREST)
+        return depth.astype(np.float32) / np.float32(self.millimetres_per_metre)
 
     def world_points(
         self, *, color_pixels: npt.NDArray[np.int_]
