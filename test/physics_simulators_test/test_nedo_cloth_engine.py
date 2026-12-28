@@ -385,6 +385,25 @@ def test_a_finger_pushes_cloth_only_once_it_has_let_go_and_left(
     simulator.stop()
 
 
+def test_free_cloth_has_no_points_to_be_held_at(tmp_path: Path) -> None:
+    """
+    NeDO is told that nothing is held, not given an empty list of points, which its
+    compiled device graph refuses.
+    """
+    simulator = simulate(tmp_path=tmp_path, cloths=[create_sheet()])
+    engine = simulator.cloth_engine
+    advance(simulator=simulator, seconds=2 * engine.step_size)
+
+    [control] = engine._controls(
+        previous_poses=engine._geom_poses,
+        held_points=numpy.empty((0, 3)),
+        step_count=1,
+    )
+
+    assert control.pin_targets is None
+    simulator.stop()
+
+
 # %% weight and stiffness
 
 
