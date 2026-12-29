@@ -55,16 +55,19 @@ A run needs about 20 minutes and 11 GB of graphics memory, as the shirt of 50,00
 
 The head camera's position was wrong by 2 to 3 cm on purpose. One run each on four layouts.
 
-| `TRIAL` | `HEAD_OFF`, cm | Hem corners apart at the end, with the hand camera | Without it |
-|---|---|---|---|
-| 5 | 2.0, -2.0 | 2.0 cm | no fold, slipped 6 times |
-| 3 | 1.5, 2.5 | 1.3 cm | first fold failed, slipped 3 times |
-| 0 | -2.0, 2.0 | 6.8 cm | 9.3 cm after the second fold |
-| 7 | -2.5, -1.5 | 2.5 cm | second fold failed, slipped 3 times |
+Hem corners apart at the end:
 
-- With the hand camera, the fingers closed 1 to 6 mm from the middle of the neck, without it 16 to 27 mm. All four runs completed both folds. The runs without it were stopped after the second fold.
+| `TRIAL` | `HEAD_OFF`, cm | With the hand camera | Again, with a corrected `ClothShiftAnnotator` | Without the hand camera |
+|---|---|---|---|---|
+| 5 | 2.0, -2.0 | 2.0 cm | 11.6 cm | no fold, slipped 6 times |
+| 3 | 1.5, 2.5 | 1.3 cm | 0.7 cm | first fold failed, slipped 3 times |
+| 0 | -2.0, 2.0 | 6.8 cm | 7.3 cm | 9.3 cm after the second fold |
+| 7 | -2.5, -1.5 | 2.5 cm | 3.3 cm | second fold failed, slipped 3 times |
+
+- The correction of the annotator did not change how well it measures: on the same recorded pictures, both versions are 1 to 7 mm off in the median. The difference in `TRIAL=5` shows how much one run can differ from the next.
+- With the hand camera, the fingers closed 1 to 6 mm from the middle of the neck, without it 16 to 27 mm. All eight runs completed both folds. The runs without it were stopped after the second fold.
 - `TRIAL` 0 and 7 were repeated after a fix. Before it, the correction moved the first grasp past the desk's edge: `TRIAL=7` failed its first fold, `TRIAL=0` ended with the hem corners 8.5 cm apart.
-- The T-shirt ended 2.9, 4.2, 8.6 and 2.9 cm from the corner (in the order of the table). In `TRIAL=0` the head camera did not recognise it after the push, so it was not pushed again.
+- The T-shirt ended 2.9, 4.2, 8.6 and 2.9 cm from the corner (in the order of the table). In `TRIAL=0` the head camera did not recognise it after the push, so it was not pushed again. In the second round it ended 1.2, 4.0, 26.1 and 2.1 cm from the corner; `TRIAL=0` was again not recognised, this time after two short pushes.
 - When the head camera's error points towards the desk (`TRIAL` 0 and 7), it does not see the collar hanging down, although 3 cm do. The robot then gathers a pleat on the desk instead of taking the hanging edge.
 - The outline is found from above. When the hand looks along the desk, at the end of the first approach, the last result is kept.
 - Nothing was tried on the real robot yet.
