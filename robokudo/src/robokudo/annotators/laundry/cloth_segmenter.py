@@ -8,6 +8,7 @@ from __future__ import annotations
 # %% imports
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from enum import IntEnum
 from functools import cached_property
 from pathlib import Path
 
@@ -18,6 +19,25 @@ from ultralytics import SAM as SegmentAnythingModel
 
 if TYPE_CHECKING:
     import numpy.typing as npt
+
+# %% examples
+
+
+class ExampleLabel(IntEnum):
+    """
+    How a Segment Anything model is told what an example pixel shows.
+    """
+
+    BESIDE_OBJECT = 0
+    """
+    Something else than the object to segment.
+    """
+
+    ON_OBJECT = 1
+    """
+    The object to segment.
+    """
+
 
 # %% segmenters
 
@@ -82,10 +102,13 @@ class SegmentAnythingClothSegmenter(ClothSegmenter):
         [result] = self._model.predict(
             color_image,
             points=[np.concatenate([on_cloth, beside_cloth]).tolist()],
-            labels=[[1] * len(on_cloth) + [0] * len(beside_cloth)],
+            labels=[
+                [ExampleLabel.ON_OBJECT] * len(on_cloth)
+                + [ExampleLabel.BESIDE_OBJECT] * len(beside_cloth)
+            ],
             device=self.device,
             verbose=False,
         )
-        if result.masks is None:
+        if result.masks is None or len(result.masks.data) == 0:
             return np.zeros(color_image.shape[:2], dtype=bool)
         return result.masks.data[0].cpu().numpy().astype(bool)
