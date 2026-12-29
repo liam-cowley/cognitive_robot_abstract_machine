@@ -105,10 +105,8 @@ class OutlineMatch:
 
     mean_distance: float
     """
-    How far the shifted outline lies from the one seen on average, in metres on the
-    surface.
-
-    Points the shift takes out of view count as lying far away.
+    How far the points of the shifted outline in view lie from the one seen on average,
+    in metres across the line of sight.
     """
 
 
@@ -137,7 +135,7 @@ class ClothOutlineMatcher:
     largest_counted_distance: float = 0.012
     """
     The distance any point of the outline that lies farther from the one seen counts
-    with, in metres.
+    with, in metres across the line of sight.
     """
 
     least_gain: float = 0.02
@@ -210,7 +208,15 @@ class ClothOutlineMatcher:
                 shifts = shifts[best] + self._shifts_around_zero(
                     step_size=next_step_size, reach=self.refining_steps * next_step_size
                 )
-        return OutlineMatch(shift=shifts[best], mean_distance=float(distances[best]))
+        [mean_distance] = self._mean_distances(
+            shifts=shifts[[best]],
+            start=shifts[best],
+            outline=outline,
+            pixels_to_edge=pixels_to_edge,
+            is_hidden=is_hidden,
+            camera_observation=camera_observation,
+        )
+        return OutlineMatch(shift=shifts[best], mean_distance=float(mean_distance))
 
     def _visible_cloth_edge(
         self, *, is_cloth: npt.NDArray[np.bool_], is_hidden: npt.NDArray[np.bool_]
@@ -269,13 +275,13 @@ class ClothOutlineMatcher:
         :param is_hidden: Which pixels show or adjoin something that may hide the cloth.
         :param camera_observation: The camera and where it was, with a pose.
         :return: The mean distance of the points from the edge for each shift, in metres
-            on the surface, infinite where too few are visible.
+            across the line of sight, infinite where too few are visible. Points in view at the
+            start that the shift takes out of view count as lying far away.
         """
         compared = np.vstack([start, shifts])
         shifts_in_space = np.column_stack([compared, np.zeros(len(compared))])
-        points = outline[np.newaxis] + shifts_in_space[:, np.newaxis]
         projected = ProjectedPoints.from_world_points(
-            points=points,
+            points=outline[np.newaxis] + shifts_in_space[:, np.newaxis],
             camera_observation=camera_observation,
             border=self.ignored_border_in_pixels,
         )
@@ -293,16 +299,10 @@ class ClothOutlineMatcher:
             cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_REPLICATE,
         )
-        world_T_camera = camera_observation.world_T_camera_or_raise().to_np()
-        points_to_camera = world_T_camera[:3, 3] - points
-        sine_of_viewing_angle = points_to_camera[..., 2] / np.linalg.norm(
-            points_to_camera, axis=-1
-        )
         distances = (
             in_pixels
             * projected.distances
             / camera_observation.effective_camera_model.focal_length_x
-            / sine_of_viewing_angle
         )
         was_visible, is_visible = is_visible[0], is_visible[1:]
         counted = np.where(

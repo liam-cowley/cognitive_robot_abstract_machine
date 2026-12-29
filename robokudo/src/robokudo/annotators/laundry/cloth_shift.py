@@ -58,7 +58,8 @@ class ClothShiftParameters(AnnotatorParameters):
 
     greatest_mean_distance: float = 0.0035
     """
-    Up to which mean distance between the outlines a shift is believed, in metres.
+    Up to which mean distance between the outlines a shift is believed, in metres across
+    the line of sight.
     """
 
     greatest_shift: float = 0.08
