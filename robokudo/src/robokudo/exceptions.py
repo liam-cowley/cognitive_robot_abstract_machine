@@ -440,6 +440,33 @@ class PlaneModelMissing(AnalysisPreconditionError):
 
 
 @dataclass(kw_only=True)
+class RobotMissing(AnalysisPreconditionError):
+    """
+    Raised when an algorithm requires the robot in RoboKudo's world, which holds none or
+    several.
+    """
+
+    context: str
+    """
+    What requires the robot.
+    """
+
+    robot_count: int
+    """
+    How many robots RoboKudo's world holds.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"{self.context} requires one robot in RoboKudo's world, which holds "
+            f"{self.robot_count}."
+        )
+
+    def suggest_correction(self) -> str:
+        return "join the world of the robot in use before running this algorithm."
+
+
+@dataclass(kw_only=True)
 class PointCloudCameraModelMissing(AnalysisPreconditionError):
     """
     Raised when the CAS lacks the projection model for its point cloud.
