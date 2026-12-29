@@ -131,13 +131,14 @@ def test_an_outline_out_of_view_does_not_match() -> None:
 # %% how well it fits
 
 
-def test_the_distance_is_measured_on_the_table() -> None:
+def test_the_distance_is_measured_across_the_line_of_sight() -> None:
     """
-    A camera looking onto the table at an angle finds the outlines as far apart as they
-    lie on the table, not as close as they look.
+    A camera looking onto the table at an angle finds the outlines closer to each other
+    than they lie on the table, by the sine of that angle.
     """
     too_wide_by = 0.005
-    scene = ClothBelowHandScene(table_depth=50, camera_tilt=np.radians(45.0))
+    viewing_angle = np.radians(45.0)
+    scene = ClothBelowHandScene(table_depth=50, camera_tilt=np.pi / 2 - viewing_angle)
     middle = scene.image_size // 2
     y = float(scene.points_on_table()[middle, middle, 1])
     scene.cloth_corners = ((-2.0, y - 0.015), (2.0, y + 0.015))
@@ -149,7 +150,9 @@ def test_the_distance_is_measured_on_the_table() -> None:
 
     match = match_in(scene=scene, off_by=(0.0, 0.0), is_cloth=is_cloth)
 
-    assert match.mean_distance == pytest.approx(too_wide_by, rel=0.15)
+    assert match.mean_distance == pytest.approx(
+        too_wide_by * np.sin(viewing_angle), rel=0.15
+    )
 
 
 def test_what_a_finger_hides_does_not_spoil_the_fit() -> None:

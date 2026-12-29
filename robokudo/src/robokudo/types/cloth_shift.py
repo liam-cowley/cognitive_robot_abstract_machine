@@ -30,6 +30,6 @@ class ClothShiftAnnotation(Annotation):
 
     mean_distance: float
     """
-    How far the shifted outline still lies from the one seen on average, in metres on
-    the surface.
+    How far the shifted outline still lies from the one seen on average, in metres
+    across the line of sight.
     """
