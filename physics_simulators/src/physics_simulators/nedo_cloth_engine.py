@@ -27,13 +27,20 @@ from nedo.config import (
     load_checkpoint,
 )
 from nedo.energy import Energy
-from nedo.energy.contact import contact_potential, friction_work
+from nedo.energy.contact import (
+    _cross_contact_pair,
+    contact_potential,
+    friction_work,
+)
 from nedo.model import Model, ModelBuilder
 from nedo.nn.network import LearnedOptimizer
 from nedo.solver.solver import Solver
-from nedo.state import ContactPlanes, Control, State
+from nedo.state import BodyContact, ContactPlanes, Control, State
 from nedo.warp_utils import warp_stream
+from krrood.patterns.called_positionally import called_positionally
 from numpy.typing import NDArray
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 from typing_extensions import Any
 
@@ -331,6 +338,477 @@ class EnergyWithFrictionOfColliders(Energy):
         return gradient
 
 
+# %% a first guess that expects friction
+
+
+@warp.kernel(module="unique", enable_backward=False)
+def add_contacts_between_patches(
+    positions: warp.array[warp.vec3],
+    velocities: warp.array[warp.vec3],
+    faces: warp.array2d[warp.int32],
+    edges: warp.array2d[warp.int32],
+    vertex_of_pair: warp.array[warp.int32],
+    face_of_pair: warp.array[warp.int32],
+    first_edge_of_pair: warp.array[warp.int32],
+    second_edge_of_pair: warp.array[warp.int32],
+    bucket_ends: warp.array[warp.int32],
+    patch_of_vertex: warp.array[warp.int32],
+    contact_distance: float,
+    contact_stiffness: float,
+    edge_epsilon: float,
+    loads: warp.array2d[float],
+    tangents: warp.array2d[warp.mat33],
+    slips: warp.array2d[warp.vec3],
+) -> None:
+    """
+    Sum up how the patches of cloth touch each other.
+
+    :param positions: Where the vertices are.
+    :param velocities: How fast they move.
+    :param faces: The vertices of each triangle.
+    :param edges: The vertices of each edge.
+    :param vertex_of_pair: The vertex of each close vertex and triangle.
+    :param face_of_pair: The triangle of each of these.
+    :param first_edge_of_pair: The first of each two close edges.
+    :param second_edge_of_pair: The second of these.
+    :param bucket_ends: How many of the pairs count, last of each half for all.
+    :param patch_of_vertex: The patch each vertex belongs to.
+    :param contact_distance: From which distance on layers push each other.
+    :param contact_stiffness: How strongly they do.
+    :param edge_epsilon: Below which length NeDO takes an edge for a point.
+    :param loads: How hard the patches press on each other.
+    :param tangents: The projection onto the surface they touch in, times the load.
+    :param slips: How fast the first patch slides over the second, times the load.
+    """
+    pair = warp.tid()
+    face_pair_count = vertex_of_pair.shape[0]
+    if pair < face_pair_count and pair >= bucket_ends[15]:
+        return
+    if pair - face_pair_count >= bucket_ends[31]:
+        return
+    is_active, corners, weights, _, force = _cross_contact_pair(
+        pair,
+        face_pair_count,
+        positions,
+        positions,
+        faces,
+        edges,
+        vertex_of_pair,
+        face_of_pair,
+        first_edge_of_pair,
+        second_edge_of_pair,
+        contact_distance,
+        contact_stiffness,
+        0.0,
+        1.0,
+        edge_epsilon,
+    )
+    if not is_active:
+        return
+    first = patch_of_vertex[corners[0]]
+    second = patch_of_vertex[corners[2]]
+    load = warp.length(force)
+    if first == second or load <= 0.0:
+        return
+    velocity = warp.vec3(0.0)
+    for corner in range(4):
+        velocity += weights[corner] * velocities[corners[corner]]
+    normal = force / load
+    tangent = load * (warp.identity(n=3, dtype=float) - warp.outer(normal, normal))
+    slip = tangent @ velocity
+    warp.atomic_add(loads, first, second, load)
+    warp.atomic_add(loads, second, first, load)
+    warp.atomic_add(tangents, first, second, tangent)
+    warp.atomic_add(tangents, second, first, tangent)
+    warp.atomic_add(slips, first, second, slip)
+    warp.atomic_add(slips, second, first, -slip)
+
+
+@warp.kernel(module="unique", enable_backward=False)
+def add_contacts_with_colliders(
+    positions: warp.array[warp.vec3],
+    velocities: warp.array[warp.vec3],
+    contact_points: warp.array2d[warp.vec3],
+    contact_motions: warp.array2d[warp.vec3],
+    contact_normals: warp.array2d[warp.vec3],
+    patch_of_vertex: warp.array[warp.int32],
+    patch_count: int,
+    duration: float,
+    contact_distance: float,
+    contact_stiffness: float,
+    loads: warp.array2d[float],
+    tangents: warp.array2d[warp.mat33],
+    slips: warp.array2d[warp.vec3],
+) -> None:
+    """
+    Sum up how the patches of cloth touch the colliders, listed after the patches.
+
+    :param positions: Where the vertices are.
+    :param velocities: How fast they move.
+    :param contact_points: The point of each collider closest to each vertex.
+    :param contact_motions: How far each of these points moves in this step.
+    :param contact_normals: The direction each collider pushes each vertex to.
+    :param patch_of_vertex: The patch each vertex belongs to.
+    :param patch_count: How many patches there are.
+    :param duration: How long a step is, in seconds.
+    :param contact_distance: From which distance on a collider pushes.
+    :param contact_stiffness: How strongly it does.
+    :param loads: How hard the patches press on each collider.
+    :param tangents: The projection onto the surface they touch in, times the load.
+    :param slips: How fast each patch slides over the collider, times the load.
+    """
+    vertex, collider = warp.tid()
+    normal = contact_normals[vertex, collider]
+    gap = warp.dot(positions[vertex] - contact_points[vertex, collider], normal)
+    _, load = contact_potential(gap, contact_distance, contact_stiffness)
+    if load <= 0.0:
+        return
+    velocity = velocities[vertex] - contact_motions[vertex, collider] / duration
+    tangent = load * (warp.identity(n=3, dtype=float) - warp.outer(normal, normal))
+    patch = patch_of_vertex[vertex]
+    warp.atomic_add(loads, patch, patch_count + collider, load)
+    warp.atomic_add(tangents, patch, patch_count + collider, tangent)
+    warp.atomic_add(slips, patch, patch_count + collider, tangent @ velocity)
+
+
+@dataclass(eq=False, kw_only=True)
+class ClothPatches:
+    """
+    The cloth cut into patches of about the same size, each moving as a whole.
+    """
+
+    patch_of_vertex: torch.Tensor
+    """
+    The patch each vertex belongs to.
+    """
+
+    masses: torch.Tensor
+    """
+    The mass of each patch, in kilograms.
+    """
+
+    blending: torch.Tensor
+    """
+    How much each vertex follows each patch near it, as a sparse matrix.
+    """
+
+    @classmethod
+    def from_model(cls, *, model: Model, wanted_count: int) -> ClothPatches:
+        """
+        :param model: NeDO's description of the cloths.
+        :param wanted_count: About how many patches to cut them into.
+        :return: The patches, none of which reaches from one layer to another.
+        """
+        rest = model.rest.double().cpu().numpy()
+        edges = model.edges.cpu().numpy()
+        vertex_count = len(rest)
+        lengths = numpy.linalg.norm(rest[edges[:, 0]] - rest[edges[:, 1]], axis=1)
+        neighbours = csr_matrix((lengths, edges.T), shape=(vertex_count, vertex_count))
+        area = trimesh.Trimesh(rest, model.faces.cpu().numpy(), process=False).area
+        radius = math.sqrt(area / wanted_count)
+        nearest = numpy.full(vertex_count, numpy.inf)
+        patch_of_vertex = numpy.zeros(vertex_count, dtype=numpy.int64)
+        followers, weights = [], []
+        while (remaining := numpy.flatnonzero(nearest > radius)).size:
+            distances = dijkstra(
+                neighbours, directed=False, indices=remaining[0], limit=2 * radius
+            )
+            is_nearer = distances < nearest
+            patch_of_vertex[is_nearer] = len(followers)
+            nearest = numpy.minimum(nearest, distances)
+            followers.append(numpy.flatnonzero(distances < 2 * radius))
+            weights.append(1 - distances[followers[-1]] / (2 * radius))
+        patch_count = len(followers)
+        patches = numpy.repeat(
+            numpy.arange(patch_count), [len(vertices) for vertices in followers]
+        )
+        blending = csr_matrix(
+            (numpy.concatenate(weights), (numpy.concatenate(followers), patches)),
+            shape=(vertex_count, patch_count),
+        )
+        blending = csr_matrix(blending.multiply(1 / blending.sum(axis=1)))
+        device = model.rest.device
+        patch_of_vertex = torch.as_tensor(patch_of_vertex, device=device)
+        return cls(
+            patch_of_vertex=patch_of_vertex.int(),
+            masses=model.vertex_mass.new_zeros(patch_count).index_add(
+                0, patch_of_vertex, model.vertex_mass
+            ),
+            blending=torch.sparse_csr_tensor(
+                torch.as_tensor(blending.indptr),
+                torch.as_tensor(blending.indices),
+                torch.as_tensor(blending.data, dtype=model.rest.dtype),
+                size=blending.shape,
+                device=device,
+            ),
+        )
+
+
+@dataclass(eq=False, kw_only=True)
+class SlidingPatches:
+    """
+    How patches of cloth press on and slide over each other and the colliders.
+
+    Each row stands for a patch, each column for a patch or, after these, a collider.
+    """
+
+    masses: torch.Tensor
+    """
+    The mass of each patch, in kilograms.
+    """
+
+    greatest_frictions: torch.Tensor
+    """
+    How strongly friction can hold each of the two, in newtons.
+    """
+
+    tangents: torch.Tensor
+    """
+    The projection onto the surface the two touch in.
+    """
+
+    slips: torch.Tensor
+    """
+    How fast the first slides over the second, in metres per second.
+    """
+
+    def compute_velocity_changes(
+        self,
+        *,
+        duration: float,
+        fading_speed: float,
+        round_count: int = 5,
+        solver_iteration_count: int = 12,
+    ) -> torch.Tensor:
+        """
+        :param duration: For how long friction acts, in seconds.
+        :param fading_speed: Below which sliding speed friction fades out.
+        :param round_count: How often friction is adapted to the sliding left over.
+        :param solver_iteration_count: How many steps each round takes to balance all
+            patches.
+        :return: By how much friction changes the velocity of each patch.
+        """
+        patch_count = len(self.masses)
+        changes = self.slips.new_zeros(patch_count, 3)
+        inertia = torch.diag_embed(self.masses[:, None].expand(-1, 3))
+        for _ in range(round_count):
+            of_others = self.slips.new_zeros(self.slips.shape[1], 3)
+            of_others[:patch_count] = changes
+            relative = (changes[:, None] - of_others)[..., None]
+            sliding = self.slips + (self.tangents @ relative)[..., 0]
+            speeds = sliding.norm(dim=-1).clamp_min(fading_speed)
+            holds = self.greatest_frictions * duration / speeds
+            blocks = -holds[..., None, None] * self.tangents
+            matrix = blocks[:, :patch_count].contiguous()
+            matrix.diagonal(dim1=0, dim2=1).add_(
+                (inertia - blocks.sum(dim=1)).permute(1, 2, 0)
+            )
+            matrix = matrix.permute(0, 2, 1, 3).reshape(3 * patch_count, -1)
+            impulses = -(holds[..., None] * self.slips).sum(dim=1).flatten()
+            changes = self._balance(
+                matrix=matrix,
+                impulses=impulses,
+                start=changes.flatten(),
+                iteration_count=solver_iteration_count,
+            ).reshape(-1, 3)
+        return changes
+
+    @staticmethod
+    def _balance(
+        *,
+        matrix: torch.Tensor,
+        impulses: torch.Tensor,
+        start: torch.Tensor,
+        iteration_count: int,
+    ) -> torch.Tensor:
+        """
+        Solve a system of linear equations by conjugate gradients.
+
+        :param matrix: The symmetric, positive definite matrix of the system.
+        :param impulses: Its right-hand side.
+        :param start: A first guess of the solution.
+        :param iteration_count: How many steps to take.
+        :return: The solution.
+        """
+        tiny = torch.finfo(matrix.dtype).tiny
+        scaling = 1 / matrix.diagonal()
+        solution = start
+        residual = impulses - matrix @ solution
+        direction = scaled = scaling * residual
+        progress = residual @ scaled
+        for _ in range(iteration_count):
+            product = matrix @ direction
+            length = progress / (direction @ product).clamp_min(tiny)
+            solution = solution + length * direction
+            residual = residual - length * product
+            scaled = scaling * residual
+            previous_progress, progress = progress, residual @ scaled
+            direction = (
+                scaled + progress / previous_progress.clamp_min(tiny) * direction
+            )
+        return solution
+
+
+@dataclass(eq=False, kw_only=True)
+class SolverExpectingFriction(Solver):
+    """
+    Starts every step from cloth that friction has already sped up or braked.
+
+    NeDO's iterations move single vertices well but hardly whole layers, so layers of
+    finely meshed cloth would slide over each other and the table almost freely.
+
+    .. note:: NeDO's compiled steps start without this.
+    """
+
+    model: Model
+    """
+    NeDO's description of the cloths.
+    """
+
+    network: LearnedOptimizer
+    """
+    The trained solver.
+    """
+
+    body_query: BodyContactQuery | None
+    """
+    NeDO's search for contacts with the colliders, ``None`` without any.
+    """
+
+    pin_indices: torch.Tensor
+    """
+    The indices of the vertices held.
+    """
+
+    config: SolverConfig
+    """
+    How a step is solved.
+    """
+
+    friction_coefficients: torch.Tensor
+    """
+    The friction coefficient between cloth and each connected surface of the colliders,
+    on the GPU.
+    """
+
+    patch_count: int = 300
+    """
+    About how many patches of cloth friction is balanced between.
+    """
+
+    _patches: ClothPatches = field(init=False, repr=False)
+    """
+    These patches.
+    """
+
+    def __post_init__(self) -> None:
+        """
+        Get NeDO's own part and the patches ready.
+        """
+        super().__init__(
+            self.model,
+            self.network,
+            torch.empty((0, 3), dtype=torch.long, device=self.model.rest.device),
+            config=self.config,
+            body_query=self.body_query,
+            pin_indices=self.pin_indices,
+        )
+        self._patches = ClothPatches.from_model(
+            model=self.model, wanted_count=self.patch_count
+        )
+
+    @called_positionally
+    def predict(
+        self, state: State, control: Control, **options: Any
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Differs from NeDO's in the friction the guess expects.
+        """
+        inertial, target = super().predict(state, control, **options)
+        if state.collision_snapshot is None:
+            return inertial, target
+        configuration = self.model.config
+        changes = self._find_sliding_patches(
+            state=state, velocities=(inertial - state.positions) / configuration.dt
+        ).compute_velocity_changes(
+            duration=configuration.dt, fading_speed=configuration.friction_eps
+        )
+        changes = self._patches.blending @ changes
+        changes[self.pin_indices] = 0
+        return inertial, target + changes * configuration.dt
+
+    def _find_sliding_patches(
+        self, *, state: State, velocities: torch.Tensor
+    ) -> SlidingPatches:
+        """
+        :param state: The cloth at the start of the step.
+        :param velocities: How fast the vertices would move without friction.
+        :return: How its patches slide then.
+        """
+        configuration = self.model.config
+        patch_count = len(self._patches.masses)
+        collider_count = len(self.friction_coefficients)
+        shape = (patch_count, patch_count + collider_count)
+        loads = velocities.new_zeros(shape)
+        tangents = velocities.new_zeros(*shape, 3, 3)
+        slips = velocities.new_zeros(*shape, 3)
+        sums = [loads, (tangents, warp.mat33), (slips, warp.vec3)]
+        cloth = [(state.positions, warp.vec3), (velocities, warp.vec3)]
+        pairs = state.collision_snapshot.contacts
+        pair_count = len(pairs.vertex_ids) + len(pairs.edge_a)
+        with warp.ScopedStream(
+            warp_stream(velocities.device), sync_enter=False, sync_exit=False
+        ):
+            if pair_count:
+                self._launcher.launch(
+                    add_contacts_between_patches,
+                    pair_count,
+                    [
+                        *cloth,
+                        self.model.faces.int(),
+                        self.model.edges.int(),
+                        *pairs.tensors(),
+                        pairs.bucket_ends,
+                        self._patches.patch_of_vertex,
+                        configuration.cloth_contact_radius,
+                        configuration.cloth_contact_stiffness,
+                        self.config.edge_eps,
+                        *sums,
+                    ],
+                )
+            if state.body_contact is not None:
+                contact = state.body_contact
+                self._launcher.launch(
+                    add_contacts_with_colliders,
+                    (len(velocities), collider_count),
+                    [
+                        *cloth,
+                        (contact.collision_points, warp.vec3),
+                        (contact.collision_displacement, warp.vec3),
+                        (contact.collision_normals, warp.vec3),
+                        self._patches.patch_of_vertex,
+                        patch_count,
+                        configuration.dt,
+                        configuration.body_contact_radius,
+                        configuration.body_contact_stiffness,
+                        *sums,
+                    ],
+                )
+        coefficients = torch.cat(
+            [
+                loads.new_full((patch_count,), self.model.material.cloth_friction),
+                self.friction_coefficients,
+            ]
+        )
+        divisors = loads.clamp_min(torch.finfo(loads.dtype).tiny)
+        return SlidingPatches(
+            masses=self._patches.masses,
+            greatest_frictions=coefficients * loads,
+            tangents=tangents / divisors[..., None, None],
+            slips=slips / divisors[..., None],
+        )
+
+
 # %% the engine
 
 
@@ -517,7 +995,7 @@ class NedoClothEngine(ClothEngine):
     How long these edges are on average, in metres.
     """
 
-    _solver: Solver = field(init=False, repr=False)
+    _solver: SolverExpectingFriction = field(init=False, repr=False)
     """
     NeDO's solver of the cloths as they are held now.
     """
@@ -788,6 +1266,8 @@ class NedoClothEngine(ClothEngine):
         :return: By how much the friction coefficient of each connected surface of the
             colliders exceeds :attr:`friction`, on the GPU.
         """
+        if self._collider_query is None:
+            return torch.empty(0, device=self.device)
         model = self._prepared_model
         frictions = {
             model.body(name).id: friction
@@ -814,10 +1294,10 @@ class NedoClothEngine(ClothEngine):
     def _apply_grips(self) -> None:
         held = torch.zeros(len(self.positions), dtype=torch.bool, device=self.device)
         held[torch.as_tensor(self._held_vertices, device=self.device)] = True
-        self._solver = Solver(
-            replace(self._model, pinned=held),
-            self._network,
-            torch.empty((0, 3), dtype=torch.long, device=self.device),
+        self._solver = SolverExpectingFriction(
+            model=replace(self._model, pinned=held),
+            network=self._network,
+            friction_coefficients=self.friction + self._friction_differences(),
             body_query=self._collider_query,
             pin_indices=torch.as_tensor(self._held_vertices, device=self.device),
             config=SolverConfig(

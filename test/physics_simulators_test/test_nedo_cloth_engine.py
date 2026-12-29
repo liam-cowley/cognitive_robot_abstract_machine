@@ -261,6 +261,85 @@ def test_a_body_can_have_friction_of_its_own(tmp_path: Path, friction: float) ->
     assert distance == pytest.approx(acceleration * duration**2 / 2, rel=0.1)
 
 
+@pytest.mark.parametrize("subdivisions", [4, 6, 7])
+def test_friction_stops_cloth_however_fine_its_mesh_is(
+    tmp_path: Path, subdivisions: int
+) -> None:
+    """
+    A sheet pushed off on a level table slides as far as friction lets it and then lies
+    still.
+    """
+    speed = 0.3
+    simulator = simulate(
+        tmp_path=tmp_path,
+        cloths=[create_sheet(height=0.992, subdivisions=subdivisions)],
+        table={
+            "type": mujoco.mjtGeom.mjGEOM_BOX,
+            "size": [0.5, 0.5, 0.02],
+            "pos": [0, 0, 0.97],
+        },
+    )
+    engine = simulator.cloth_engine
+    advance(simulator=simulator, seconds=0.1)
+    engine._state.velocity[:, 0] += speed
+    start = engine.positions.mean(axis=0)
+
+    advance(simulator=simulator, seconds=0.2)
+
+    gravity = -simulator._mj_model.opt.gravity[2]
+    distance = speed**2 / (2 * engine.friction * gravity)
+    assert engine.positions.mean(axis=0)[0] - start[0] == pytest.approx(
+        distance, rel=0.1
+    )
+    assert abs(engine.velocities.mean(axis=0)[0]) < 5e-3
+    simulator.stop()
+
+
+@pytest.mark.parametrize("subdivisions", [4, 6, 7])
+def test_layers_drag_each_other_along_however_fine_their_mesh_is(
+    tmp_path: Path, subdivisions: int
+) -> None:
+    """
+    A sheet sliding over another one on a slippery table passes on its momentum by
+    friction until both move as fast.
+    """
+    speed, table_friction = 0.3, 0.05
+    sheets = [
+        create_sheet(name=name, height=height, subdivisions=subdivisions)
+        for name, height in (("lower", 0.992), ("upper", 0.9945))
+    ]
+    simulator = simulate(
+        tmp_path=tmp_path,
+        cloths=sheets,
+        table={
+            "type": mujoco.mjtGeom.mjGEOM_BOX,
+            "size": [0.5, 0.5, 0.02],
+            "pos": [0, 0, 0.97],
+        },
+        table_friction=table_friction,
+    )
+    engine = simulator.cloth_engine
+    gravity = -simulator._mj_model.opt.gravity[2]
+    braking = engine.friction * gravity
+    speeding_up = braking - 2 * table_friction * gravity
+    duration = speed / (braking + speeding_up) / 2
+    advance(simulator=simulator, seconds=0.2)
+    engine._state.velocity[engine.vertices_of(cloth_name="upper"), 0] += speed
+
+    step_count = round(duration / simulator.step_size)
+    advance(simulator=simulator, seconds=step_count * simulator.step_size)
+
+    speeds = [
+        engine.velocities[engine.vertices_of(cloth_name=sheet.name), 0].mean()
+        for sheet in sheets
+    ]
+    duration = step_count * simulator.step_size
+    assert speeds == pytest.approx(
+        [speeding_up * duration, speed - braking * duration], abs=0.02
+    )
+    simulator.stop()
+
+
 def test_cloth_presses_on_the_table_with_its_weight(tmp_path: Path) -> None:
     """
     Over time, a heavy mat lying on a table pushes it down as hard as gravity pulls the
