@@ -2,7 +2,9 @@
 
 The simulated HSR folds a T-shirt on the desk beside the washing machine twice and pushes it into a corner of the desk. The fingers hold the cloth by friction, RoboKudo looks all the time, and Giskard's goals follow the keypoints it finds.
 
-By default a second T-shirt of 2,000 points, the *twin*, is simulated in a process of its own. It is told only what a real robot knows: its joints, when its gripper closes on cloth and opens, where RoboKudo sees the hem at the start, and the edges the camera sees afterwards. What the arm hides from the camera is filled in from the twin before RoboKudo gets the picture.
+What the arm hides from the camera is filled in from what the camera saw there before, so RoboKudo gets a picture without the robot. In the second fold, the goals follow RoboKudo only until the hand comes down to the cloth. After that the packet moves only because the fingers touch it, and following it would chase the hand's own effect.
+
+With `TWIN=1`, a second T-shirt of 2,000 points, the *twin*, is simulated in a process of its own and used for the filling instead. It is told only what a real robot knows: its joints, when its gripper closes on cloth and opens, where RoboKudo sees the hem at the start, and the edges the camera sees afterwards.
 
 This is the script as it was used for the experiments. It is dense and does not follow the rules of `AGENTS.md`, so it is not meant for a pull request.
 
@@ -11,6 +13,7 @@ This is the script as it was used for the experiments. It is dense and does not 
 | Branch | For |
 |---|---|
 | `nedo-friction-grip` | holding cloth by friction in NeDO |
+| `nedo-layer-friction` | full friction with the table and between layers of the fine T-shirt |
 | `nedo-fast-mode-fix` | NeDO's recorded steps while nothing is held |
 | `coraplex-folding-actions` | `FoldStageAction` and `TwoFoldAction` |
 | `robokudo-keypoint-tracking` | the keypoint filter as an annotator; the demo still has its own copy in `tracker.py` |
@@ -30,7 +33,9 @@ This is the script as it was used for the experiments. It is dense and does not 
 
 ```bash
 ./run.sh OUT
-TWIN=0 ./run.sh OUT     # fills in what the camera saw before instead
+TWIN=1 ./run.sh OUT     # fills in from the twin instead
+RAW=1 ./run.sh OUT      # fills in nothing
+FOLLOWS_PACKET=all ./run.sh OUT  # follows the packet even while the fingers touch it
 TRIAL=3 ./run.sh OUT    # a T-shirt laid out a little differently
 ```
 
@@ -38,11 +43,18 @@ A run needs about 20 minutes and 11 GB of graphics memory, as the shirt of 50,00
 
 ## Results
 
-| Run | Neck to hem after the first fold | Hem corners apart after the second fold |
-|---|---|---|
-| without the twin, three layouts | 0.3 and 1.5 cm in the two measured | 8.0, 5.0 and 0.6 cm at the end |
-| with the twin, same layout twice | 1.3 and 0.8 cm | 1.8 and 19.8 cm |
+Four approaches on the same four layouts (`TRIAL` 0, 3, 5 and 7), one run each. The errors are the largest distance between the tracked and the true hem corners.
 
-- All of these runs went through to the end without the cloth slipping. The second fold is not reliable with the twin.
-- Behind the arm, RoboKudo finds a hem corner within 3 cm in 52 % of the pictures of the first fold with the twin (16 % without filling in). What the camera saw before fills in better there, 76 %, as the hem lies still. In the second fold both are poor.
-- On its own the twin needs 0.44 s of computing for each second.
+| Approach | Hem error, first fold | Hem error, second fold | Hem corners apart after the second fold, mean |
+|---|---|---|---|
+| **memory, follows until the hand comes down (default)** | 1.9 cm | 0.9 cm | 8.7 cm |
+| memory, follows all the time | 1.7 cm | 2.8 cm | 7.1 cm |
+| nothing filled in | 6.5 cm | 2.3 cm | 7.1 cm |
+| twin | 25.6 cm | 10.1 cm | 13.8 cm |
+
+- With the default, the pushed T-shirt ended 1.6 to 3.2 cm from the corner in all four runs. The other approaches were stopped after the second fold.
+- A fifth run with the default, `TRIAL=0` again, went through to the end but folded badly: the hem corners stayed 25 cm apart. The first fold had left 3 cm of cloth where the second grasp takes hold, instead of about 1 cm, so the fingers got only the upper layers. The demo does not check for this.
+- The packets of the first three approaches do not differ measurably. The twin is clearly worse and lost the T-shirt in one layout.
+- The packet has the right outline, about 30 x 17 cm, but is crumpled. The single grip at the middle of the neck seems to bunch the shoulders.
+- In the second fold RoboKudo finds the T-shirt in only 4 of 37 filled pictures, as the filling gets stripes when the head moves. The hand then relies on the last known position.
+- Results from before the `nedo-layer-friction` branch do not count, as friction was several times too weak.

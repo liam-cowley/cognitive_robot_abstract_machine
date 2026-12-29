@@ -5,4 +5,5 @@ cd "$(dirname "$0")"
 for name in FOLD_DEMO_DATA NEDO_CHECKPOINT GARMENT_KEYPOINT_MODEL; do [ -n "${!name}" ] || { echo "$name is not set, see README.md"; exit 1; }; done
 export MUJOCO_GL=egl PYTHONPATH="$PWD:$PYTHONPATH"
 python fold_demo.py "$1"
-if [ "${TWIN:-1}" = 1 ]; then python film.py "$1" "$1/folding.mp4"; fi
+film=film_without_twin.py; [ "${TWIN:-0}" = 1 ] && film=film.py
+python $film "$1" "$1/folding.mp4"

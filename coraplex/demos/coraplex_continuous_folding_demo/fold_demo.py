@@ -1871,6 +1871,7 @@ from fill import RobotMask, TableMemory
 from perception import FOCAL
 
 FILL = "RAW" not in os.environ
+FOLLOWS_PACKET = os.environ.get("FOLLOWS_PACKET", "before")
 memory = TableMemory(TOP, FOCAL, CW, CH)
 GOAL_SPEED = (
     0.15  # m/s by which goals follow the keypoints, so Giskard never sees one jump
@@ -2084,6 +2085,8 @@ class Live:
             and s.hand_near_target(0.05)
         ):
             return
+        if s.k == 1 and FOLLOWS_PACKET == "before" and not s.running(0):
+            return  # from here on the packet moves only because the fingers touch it
         new = s.seen(o) if o["keypoints"] or s.k == 1 else None
         grasped = (LM.LEFT_COLLAR, LM.RIGHT_COLLAR) if s.k == 0 else (LM.LEFT_HEM,)
         if new and not (s.running(0) or s.running(1)):
@@ -2565,7 +2568,7 @@ if __name__ == "__main__":
         picture = timed("picture and RoboKudo", picture)
         for _ in range(3):
             picture()  # RoboKudo runs before the robot starts
-        twin = TwinClient() if os.environ.get("TWIN", "1") == "1" else None
+        twin = TwinClient() if os.environ.get("TWIN", "0") == "1" else None
         SPENT.clear()
         began = (time.perf_counter(), S._mj_data.time)
         eyes.passes = eyes.found = 0
