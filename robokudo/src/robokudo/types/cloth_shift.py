@@ -4,11 +4,14 @@ How far a cloth lies from where it was last seen as a whole.
 
 from __future__ import annotations
 
+# %% imports
 from dataclasses import dataclass
 
 from krrood_spatial_math.spatial_types import Vector3Dimensional
 
 from robokudo.types.core import Annotation
+
+# %% the shift
 
 
 @dataclass(kw_only=True)
@@ -27,5 +30,6 @@ class ClothShiftAnnotation(Annotation):
 
     mean_distance: float
     """
-    How far the shifted outline still lies from the one seen on average, in metres.
+    How far the shifted outline still lies from the one seen on average, in metres on
+    the surface.
     """

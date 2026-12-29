@@ -11,10 +11,10 @@ import cv2
 import numpy as np
 from typing_extensions import TYPE_CHECKING
 
-from robokudo.types.camera import CameraObservation
-
 if TYPE_CHECKING:
     import numpy.typing as npt
+
+    from robokudo.types.camera import CameraObservation
 
 # %% points in the image
 
@@ -40,6 +40,11 @@ class ProjectedPoints:
     Which of the points lie in front of the camera and inside the image.
     """
 
+    pixels_from_middle: npt.NDArray[np.float64]
+    """
+    How far from the camera's principal point each point is seen, in pixels.
+    """
+
     @classmethod
     def from_world_points(
         cls,
@@ -55,14 +60,19 @@ class ProjectedPoints:
         :return: Where the camera sees the points, ignoring what may hide them.
         """
         camera_T_world = camera_observation.camera_T_world.to_np()
-        in_camera = points @ camera_T_world[:3, :3].T + camera_T_world[:3, 3]
-        distances = in_camera[..., 2]
+        camera_P_points = points @ camera_T_world[:3, :3].T + camera_T_world[:3, 3]
+        distances = camera_P_points[..., 2]
         model = camera_observation.effective_camera_model
         with np.errstate(divide="ignore", invalid="ignore"):
-            pixels = in_camera[..., :2] / distances[..., np.newaxis] * (
-                model.focal_length_x,
-                model.focal_length_y,
-            ) + (float(model.principal_point.x), float(model.principal_point.y))
+            from_middle = (
+                camera_P_points[..., :2]
+                / distances[..., np.newaxis]
+                * (model.focal_length_x, model.focal_length_y)
+            )
+        pixels = from_middle + (
+            float(model.principal_point.x),
+            float(model.principal_point.y),
+        )
         resolution = camera_observation.resolution
         is_in_image = (
             (distances > 0.0)
@@ -71,7 +81,12 @@ class ProjectedPoints:
                 axis=-1
             )
         )
-        return cls(pixels=pixels, distances=distances, is_in_image=is_in_image)
+        return cls(
+            pixels=pixels,
+            distances=distances,
+            is_in_image=is_in_image,
+            pixels_from_middle=np.linalg.norm(from_middle, axis=-1),
+        )
 
 
 # %% the match
@@ -90,7 +105,10 @@ class OutlineMatch:
 
     mean_distance: float
     """
-    How far the shifted outline lies from the one seen on average, in metres.
+    How far the shifted outline lies from the one seen on average, in metres on the
+    surface.
+
+    Points the shift takes out of view count as lying far away.
     """
 
 
@@ -103,10 +121,10 @@ class ClothOutlineMatcher:
 
     farthest_shift: float = 0.04
     """
-    How far from the starting shift to search in each direction, in metres.
+    How far from the starting shift to search, in metres.
     """
 
-    step_sizes: tuple[float, ...] = (0.005, 0.002, 0.0007)
+    search_step_sizes: tuple[float, ...] = (0.005, 0.002, 0.0007)
     """
     The distances between neighbouring shifts compared, from coarse to fine, in metres.
     """
@@ -116,18 +134,25 @@ class ClothOutlineMatcher:
     How many steps to each side are compared once the first step size gave a shift.
     """
 
-    largest_distance: float = 0.012
+    largest_counted_distance: float = 0.012
     """
-    The distance up to which a point of the outline counts, in metres, so that a part of
-    the cloth that has changed its shape does not decide.
+    The distance any point of the outline that lies farther from the one seen counts
+    with, in metres.
+    """
+
+    least_gain: float = 0.02
+    """
+    How much closer the outlines have to come on average for each metre a shift leads
+    farther from the start, in metres.
     """
 
     fewest_points: int = 25
     """
-    How many points of the outline have to be in view for a match.
+    How many points of the outline, and how many pixels of the cloth's edge, have to be
+    in view for a match.
     """
 
-    border: int = 4
+    ignored_border_in_pixels: int = 4
     """
     How many pixels at the image's border and around what hides the cloth are ignored.
     """
@@ -147,38 +172,47 @@ class ClothOutlineMatcher:
         :param is_hidden: Which pixels show something that may hide the cloth.
         :param camera_observation: The camera and where it was, with a pose.
         :param start: The (x, y) of the shift to search around, in metres.
-        :return: The shift that fits best, or ``None`` if too little of the outline is
-            in view.
+        :return: The shift that fits best, not leading any way that the view leaves open,
+            or ``None`` if too little of the outline is in view or the cloth may lie
+            farther away than searched.
         """
-        width = 2 * self.border + 1
+        width = 2 * self.ignored_border_in_pixels + 1
         is_hidden = cv2.dilate(
             is_hidden.astype(np.uint8), np.ones((width, width), dtype=np.uint8)
         ).astype(bool)
-        is_edge = self._edge_of(is_cloth=is_cloth, is_hidden=is_hidden)
+        is_edge = self._visible_cloth_edge(is_cloth=is_cloth, is_hidden=is_hidden)
         if np.count_nonzero(is_edge) < self.fewest_points:
             return None
         pixels_to_edge = cv2.distanceTransform(
             (~is_edge).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_5
         )
-        step_count = round(self.farthest_shift / self.step_sizes[0])
-        shift = start
-        for step_size in self.step_sizes:
-            shifts = shift + step_size * self._grid(step_count=step_count)
+        shifts = start + self._shifts_around_zero(
+            step_size=self.search_step_sizes[0], reach=self.farthest_shift
+        )
+        for step_size, next_step_size in zip(
+            self.search_step_sizes, (*self.search_step_sizes[1:], None)
+        ):
             distances = self._mean_distances(
                 shifts=shifts,
+                start=start,
                 outline=outline,
                 pixels_to_edge=pixels_to_edge,
                 is_hidden=is_hidden,
                 camera_observation=camera_observation,
             )
-            best = int(distances.argmin())
-            shift = shifts[best]
-            step_count = self.refining_steps
-        if np.isinf(distances[best]):
-            return None
-        return OutlineMatch(shift=shift, mean_distance=float(distances[best]))
+            if np.isinf(distances).all():
+                return None
+            from_start = np.linalg.norm(shifts - start, axis=1)
+            best = int((distances + self.least_gain * from_start).argmin())
+            if from_start[best] > self.farthest_shift - step_size / 2:
+                return None
+            if next_step_size is not None:
+                shifts = shifts[best] + self._shifts_around_zero(
+                    step_size=next_step_size, reach=self.refining_steps * next_step_size
+                )
+        return OutlineMatch(shift=shifts[best], mean_distance=float(distances[best]))
 
-    def _edge_of(
+    def _visible_cloth_edge(
         self, *, is_cloth: npt.NDArray[np.bool_], is_hidden: npt.NDArray[np.bool_]
     ) -> npt.NDArray[np.bool_]:
         """
@@ -197,23 +231,31 @@ class ClothOutlineMatcher:
             1,
         )
         is_edge = is_edge.astype(bool) & ~is_hidden
+        height, width = is_edge.shape
+        border = self.ignored_border_in_pixels
         is_inside = np.zeros_like(is_edge)
-        is_inside[self.border : -self.border, self.border : -self.border] = True
+        is_inside[border : height - border, border : width - border] = True
         return is_edge & is_inside
 
     @staticmethod
-    def _grid(*, step_count: int) -> npt.NDArray[np.float64]:
+    def _shifts_around_zero(
+        *, step_size: float, reach: float
+    ) -> npt.NDArray[np.float64]:
         """
-        :param step_count: How many steps the grid reaches to each side.
-        :return: The (x, y) of the points of a square grid around zero, one per row.
+        :param step_size: The distance between neighbouring shifts, in metres.
+        :param reach: How far the longest shifts go, in metres.
+        :return: The (x, y) of the shifts on a square grid within a circle, one per row.
         """
+        step_count = round(reach / step_size)
         steps = np.arange(-step_count, step_count + 1, dtype=np.float64)
-        return np.stack(np.meshgrid(steps, steps), axis=-1).reshape(-1, 2)
+        shifts = np.stack(np.meshgrid(steps, steps), axis=-1).reshape(-1, 2)
+        return step_size * shifts[np.linalg.norm(shifts, axis=1) <= step_count]
 
     def _mean_distances(
         self,
         *,
         shifts: npt.NDArray[np.float64],
+        start: npt.NDArray[np.float64],
         outline: npt.NDArray[np.float64],
         pixels_to_edge: npt.NDArray[np.float32],
         is_hidden: npt.NDArray[np.bool_],
@@ -221,18 +263,21 @@ class ClothOutlineMatcher:
     ) -> npt.NDArray[np.float64]:
         """
         :param shifts: The (x, y) of the shifts to compare, one per row.
+        :param start: The (x, y) of the shift the search started from.
         :param outline: The (x, y, z) of the points of the known outline.
         :param pixels_to_edge: How far each pixel is from the cloth's visible edge.
         :param is_hidden: Which pixels show or adjoin something that may hide the cloth.
         :param camera_observation: The camera and where it was, with a pose.
-        :return: The mean distance of the visible points from the edge for each shift,
-            in metres, infinite where too few are visible.
+        :return: The mean distance of the points from the edge for each shift, in metres
+            on the surface, infinite where too few are visible.
         """
-        shifts_in_space = np.column_stack([shifts, np.zeros(len(shifts))])
+        compared = np.vstack([start, shifts])
+        shifts_in_space = np.column_stack([compared, np.zeros(len(compared))])
+        points = outline[np.newaxis] + shifts_in_space[:, np.newaxis]
         projected = ProjectedPoints.from_world_points(
-            points=outline[np.newaxis] + shifts_in_space[:, np.newaxis],
+            points=points,
             camera_observation=camera_observation,
-            border=self.border,
+            border=self.ignored_border_in_pixels,
         )
         columns, rows = np.where(
             projected.is_in_image[..., np.newaxis], projected.pixels, 0.0
@@ -248,15 +293,26 @@ class ClothOutlineMatcher:
             cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_REPLICATE,
         )
+        world_T_camera = camera_observation.world_T_camera_or_raise().to_np()
+        points_to_camera = world_T_camera[:3, 3] - points
+        sine_of_viewing_angle = points_to_camera[..., 2] / np.linalg.norm(
+            points_to_camera, axis=-1
+        )
         distances = (
             in_pixels
             * projected.distances
             / camera_observation.effective_camera_model.focal_length_x
+            / sine_of_viewing_angle
         )
-        counts = is_visible.sum(axis=1)
-        sums = np.where(
-            is_visible, np.minimum(distances, self.largest_distance), 0.0
-        ).sum(axis=1)
+        was_visible, is_visible = is_visible[0], is_visible[1:]
+        counted = np.where(
+            is_visible,
+            np.minimum(distances[1:], self.largest_counted_distance),
+            np.where(was_visible, self.largest_counted_distance, 0.0),
+        )
+        counts = (is_visible | was_visible).sum(axis=1)
         return np.where(
-            counts >= self.fewest_points, sums / np.maximum(counts, 1), np.inf
+            is_visible.sum(axis=1) >= self.fewest_points,
+            counted.sum(axis=1) / np.maximum(counts, 1),
+            np.inf,
         )

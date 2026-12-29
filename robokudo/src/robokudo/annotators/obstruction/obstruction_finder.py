@@ -54,9 +54,6 @@ class RobotFinder(ObstructionFinder):
     nearest_distance: float = 0.1
     """
     From which distance along the optical axis on the robot is searched, in metres.
-
-    For a camera in the robot's hand it has to be smaller than the distance to the
-    fingers.
     """
 
     _silhouette: RobotSilhouette | None = field(init=False, default=None, repr=False)
@@ -87,7 +84,11 @@ class RobotFinder(ObstructionFinder):
             raise RobotMissing(
                 context="finding the robot's body", robot_count=len(robots)
             )
-        if self._silhouette is None or self._silhouette.robot is not robots[0]:
+        if (
+            self._silhouette is None
+            or self._silhouette.robot is not robots[0]
+            or self._silhouette.nearest_distance != self.nearest_distance
+        ):
             self._silhouette = RobotSilhouette(
                 robot=robots[0], nearest_distance=self.nearest_distance
             )

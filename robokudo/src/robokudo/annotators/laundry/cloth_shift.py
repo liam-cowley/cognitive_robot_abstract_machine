@@ -1,6 +1,6 @@
 """
 Annotates how far a cloth lies from where it was last seen as a whole, for a camera
-that sees only a part of it, such as the one in a gripper about to grasp it.
+that sees only a part of it.
 """
 
 from __future__ import annotations
@@ -19,22 +19,23 @@ from typing_extensions import TYPE_CHECKING
 from robokudo.annotators.core import BaseAnnotator
 from robokudo.annotators.laundry.cloth_outline_matcher import (
     ClothOutlineMatcher,
+    OutlineMatch,
     ProjectedPoints,
 )
 from robokudo.annotators.laundry.cloth_segmenter import (
     ClothSegmenter,
     SegmentAnythingClothSegmenter,
 )
-from robokudo.cas import CASViews
 from robokudo.datastructures.annotator_descriptor import AnnotatorDescriptor
 from robokudo.datastructures.annotator_parameters import AnnotatorParameters
-from robokudo.types.camera import CameraObservation
-from robokudo.types.cloth_edges import ClothEdgeAnnotation
 from robokudo.types.cloth_shift import ClothShiftAnnotation
 from robokudo.types.obstruction import ObstructionAnnotation
 
 if TYPE_CHECKING:
     import numpy.typing as npt
+
+    from robokudo.types.camera import CameraObservation
+    from robokudo.types.cloth_edges import ClothEdgeAnnotation
 
 # %% configuration
 
@@ -60,19 +61,23 @@ class ClothShiftParameters(AnnotatorParameters):
     Up to which mean distance between the outlines a shift is believed, in metres.
     """
 
+    greatest_shift: float = 0.08
+    """
+    How far from where it is expected the cloth may lie, in metres.
+    """
+
     least_viewing_angle: float = float(np.radians(30.0))
     """
-    How steeply the camera has to look onto the surface at least, in radians, as a flat
-    view does not tell how far away the cloth ends.
+    How steeply the camera has to look onto the surface at least, in radians.
     """
 
-    example_distance: float = 0.03
+    example_margin: float = 0.01
     """
-    How far from the expected outline pixels surely show the cloth or surely do not, in
-    metres.
+    How much farther from the expected outline than the matcher searches an example lies
+    at least, in metres.
     """
 
-    example_reach: float = 0.17
+    example_reach: float = 0.2
     """
     How far around the middle of the view examples are taken, in metres.
     """
@@ -87,9 +92,9 @@ class ClothShiftParameters(AnnotatorParameters):
     How many examples of the cloth, and of what lies beside it, are used at most.
     """
 
-    obstruction_distance: int = 6
+    obstruction_margin_in_pixels: int = 6
     """
-    How far from something that hides the cloth examples are kept, in pixels.
+    How far from something that hides the cloth examples are kept.
     """
 
 
@@ -105,6 +110,76 @@ class ClothShiftDescriptor(AnnotatorDescriptor[ClothShiftParameters]):
     """
     Effective settings initialized from application and annotator defaults.
     """
+
+
+# %% the cloth seen before
+
+
+@dataclass(kw_only=True)
+class ExpectedCloth:
+    """
+    A cloth a camera saw as a whole, and how far it has moved since.
+    """
+
+    outline: npt.NDArray[np.float64]
+    """
+    The (x, y, z) of the points of its outline where it was seen, one per row.
+    """
+
+    is_end: npt.NDArray[np.bool_]
+    """
+    At which of the points the cloth ends, and not only the view of it.
+    """
+
+    shift: npt.NDArray[np.float64] = field(default_factory=lambda: np.zeros(2))
+    """
+    The (x, y) of the last shift believed, in metres.
+    """
+
+    @classmethod
+    def from_annotation(
+        cls, *, cloth: ClothEdgeAnnotation, hidden_margin: float = 0.01
+    ) -> ExpectedCloth:
+        """
+        :param cloth: The cloth as a camera saw it as a whole, in the world.
+        :param hidden_margin: Up to which distance from where something hid the cloth it
+            is not taken to end, in metres.
+        :return: The cloth where it was seen.
+        """
+        hidden_outline = cloth.hidden_outline[np.newaxis, :, :2]
+        to_hidden = np.linalg.norm(
+            cloth.outline[:, np.newaxis, :2] - hidden_outline, axis=2
+        ).min(axis=1, initial=np.inf)
+        return cls(outline=cloth.outline, is_end=to_hidden > hidden_margin)
+
+    @property
+    def shifted_outline(self) -> npt.NDArray[np.float64]:
+        """
+        The (x, y, z) of the points of its outline where it was last found.
+        """
+        return self.outline + np.append(self.shift, 0.0)
+
+    def depths_inside(
+        self, *, points: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.float64]:
+        """
+        :param points: The (x, y, z) of points on the surface, one per row.
+        :return: How far inside the cloth, where it was last found, each point lies, in
+            metres, negative outside and zero where the cloth may reach out of what was
+            seen of it.
+        """
+        outline = self.shifted_outline[:, :2]
+        polygon = outline.astype(np.float32).reshape(-1, 1, 2)
+        depths = np.array(
+            [
+                cv2.pointPolygonTest(polygon, (float(x), float(y)), True)
+                for x, y in points[:, :2]
+            ]
+        )
+        nearest = np.linalg.norm(
+            points[:, np.newaxis, :2] - outline[np.newaxis], axis=2
+        ).argmin(axis=1)
+        return np.where((depths < 0.0) & ~self.is_end[nearest], 0.0, depths)
 
 
 # %% annotator
@@ -123,18 +198,9 @@ class ClothShiftAnnotator(BaseAnnotator[ClothShiftDescriptor]):
        Lens distortion is ignored, and the cloth is taken not to have turned.
     """
 
-    _expected_outline: npt.NDArray[np.float64] | None = field(
-        init=False, default=None, repr=False
-    )
+    _expected_cloth: ExpectedCloth | None = field(init=False, default=None, repr=False)
     """
-    The (x, y, z) of the points of the outline the cloth is expected to have.
-    """
-
-    _last_shift: npt.NDArray[np.float64] = field(
-        init=False, default_factory=lambda: np.zeros(2), repr=False
-    )
-    """
-    The (x, y) of the last shift believed.
+    The cloth the frames are compared with.
     """
 
     @classproperty
@@ -150,8 +216,7 @@ class ClothShiftAnnotator(BaseAnnotator[ClothShiftDescriptor]):
 
         :param cloth: The cloth as a camera saw it as a whole, in the world.
         """
-        self._expected_outline = cloth.outline
-        self._last_shift = np.zeros(2)
+        self._expected_cloth = ExpectedCloth.from_annotation(cloth=cloth)
 
     def update(self) -> Status:
         """
@@ -161,7 +226,8 @@ class ClothShiftAnnotator(BaseAnnotator[ClothShiftDescriptor]):
         color_image = cas.color_image
         visualization_image = color_image.copy()
         self.get_annotator_output_struct().set_image(img=visualization_image)
-        if self._expected_outline is None:
+        cloth = self._expected_cloth
+        if cloth is None:
             return Status.SUCCESS
         observation = cas.require_camera_observation()
         is_hidden = np.zeros(color_image.shape[:2], dtype=bool)
@@ -169,46 +235,67 @@ class ClothShiftAnnotator(BaseAnnotator[ClothShiftDescriptor]):
             type_to_include=ObstructionAnnotation
         ):
             is_hidden |= obstruction.is_obstructed
-        annotation = self.shift_annotation(
+        match = self.match_cloth(
+            cloth=cloth,
             color_image=color_image,
             is_hidden=is_hidden,
             camera_observation=observation,
         )
-        if annotation is None:
+        if match is None:
             return Status.SUCCESS
-        cas.annotations.append(annotation)
-        self.draw_outline(image=visualization_image, camera_observation=observation)
+        cloth.shift = match.shift
+        cas.annotations.append(
+            ClothShiftAnnotation(
+                source=self.get_class_name(),
+                shift=Vector3Dimensional(
+                    *match.shift,
+                    0.0,
+                    reference_frame=observation.world_T_camera_or_raise().reference_frame,
+                ),
+                mean_distance=match.mean_distance,
+            )
+        )
+        self.draw_outline(
+            cloth=cloth, image=visualization_image, camera_observation=observation
+        )
         return Status.SUCCESS
 
-    def shift_annotation(
+    def match_cloth(
         self,
         *,
+        cloth: ExpectedCloth,
         color_image: npt.NDArray[np.uint8],
         is_hidden: npt.NDArray[np.bool_],
         camera_observation: CameraObservation,
-    ) -> ClothShiftAnnotation | None:
+    ) -> OutlineMatch | None:
         """
+        :param cloth: The cloth to find.
         :param color_image: The color image in BGR channel order.
         :param is_hidden: Which pixels show something that may hide the cloth.
         :param camera_observation: The camera and where it was, with a pose.
-        :return: The cloth's shift, or ``None`` if the frame does not tell it reliably.
+        :return: How the cloth's outline has to be shifted, or ``None`` if the frame does
+            not tell it reliably.
         """
         parameters = self.descriptor.parameters
-        middle = self.middle_of_view(camera_observation=camera_observation)
-        if middle is None:
+        middle = self.outline_point_nearest_image_middle(
+            cloth=cloth, camera_observation=camera_observation
+        )
+        if (
+            middle is None
+            or self.viewing_angle(point=middle, camera_observation=camera_observation)
+            < parameters.least_viewing_angle
+        ):
             return None
         examples = self.example_points(middle=middle)
-        depths = self.depths_inside(points=examples)
+        depths = cloth.depths_inside(points=examples)
+        example_distance = parameters.matcher.farthest_shift + parameters.example_margin
         on_cloth, beside_cloth = (
             self.visible_examples(
                 points=examples[is_example],
                 is_hidden=is_hidden,
                 camera_observation=camera_observation,
             )
-            for is_example in (
-                depths > parameters.example_distance,
-                depths < -parameters.example_distance,
-            )
+            for is_example in (depths > example_distance, depths < -example_distance)
         )
         if len(on_cloth) == 0:
             return None
@@ -216,51 +303,54 @@ class ClothShiftAnnotator(BaseAnnotator[ClothShiftDescriptor]):
             color_image=color_image, on_cloth=on_cloth, beside_cloth=beside_cloth
         )
         match = parameters.matcher.match(
-            outline=self._expected_outline,
+            outline=cloth.outline[cloth.is_end],
             is_cloth=is_cloth & ~is_hidden,
             is_hidden=is_hidden,
             camera_observation=camera_observation,
-            start=self._last_shift,
+            start=cloth.shift,
         )
-        if match is None or match.mean_distance > parameters.greatest_mean_distance:
+        if (
+            match is None
+            or match.mean_distance > parameters.greatest_mean_distance
+            or np.linalg.norm(match.shift) > parameters.greatest_shift
+        ):
             return None
-        self._last_shift = match.shift
-        return ClothShiftAnnotation(
-            source=self.get_class_name(),
-            shift=Vector3Dimensional(
-                *match.shift,
-                0.0,
-                reference_frame=camera_observation.world_T_camera_or_raise().reference_frame,
-            ),
-            mean_distance=match.mean_distance,
-        )
+        return match
 
-    def middle_of_view(
-        self, *, camera_observation: CameraObservation
+    @staticmethod
+    def outline_point_nearest_image_middle(
+        *, cloth: ExpectedCloth, camera_observation: CameraObservation
     ) -> npt.NDArray[np.float64] | None:
         """
+        :param cloth: The cloth where it was last found.
         :param camera_observation: The camera and where it was, with a pose.
-        :return: The (x, y, z) of the point of the expected outline seen closest to the
-            middle of the image, or ``None`` if the camera looks onto it too flatly.
+        :return: The (x, y, z) of the point of the outline seen closest to the middle of
+            the image, or ``None`` if none is in the image.
         """
-        world_T_camera = camera_observation.world_T_camera_or_raise().to_np()
-        outline = self._expected_outline + np.append(self._last_shift, 0.0)
+        outline = cloth.shifted_outline
         projected = ProjectedPoints.from_world_points(
             points=outline, camera_observation=camera_observation, border=0
         )
         if not projected.is_in_image.any():
             return None
-        principal_point = camera_observation.effective_camera_model.principal_point
-        from_middle = np.linalg.norm(
-            projected.pixels - (float(principal_point.x), float(principal_point.y)),
-            axis=1,
-        )
-        middle = outline[np.where(projected.is_in_image, from_middle, np.inf).argmin()]
-        to_camera = world_T_camera[:3, 3] - middle
-        viewing_angle = np.arcsin(to_camera[2] / np.linalg.norm(to_camera))
-        if viewing_angle < self.descriptor.parameters.least_viewing_angle:
-            return None
-        return middle
+        return outline[
+            np.where(
+                projected.is_in_image, projected.pixels_from_middle, np.inf
+            ).argmin()
+        ]
+
+    @staticmethod
+    def viewing_angle(
+        *, point: npt.NDArray[np.float64], camera_observation: CameraObservation
+    ) -> float:
+        """
+        :param point: The (x, y, z) of a point on the surface.
+        :param camera_observation: The camera and where it was, with a pose.
+        :return: How steeply the camera looks onto the surface there, in radians.
+        """
+        world_T_camera = camera_observation.world_T_camera_or_raise().to_np()
+        point_to_camera = world_T_camera[:3, 3] - point
+        return float(np.arcsin(point_to_camera[2] / np.linalg.norm(point_to_camera)))
 
     def example_points(
         self, *, middle: npt.NDArray[np.float64]
@@ -279,26 +369,6 @@ class ClothShiftAnnotator(BaseAnnotator[ClothShiftDescriptor]):
         offsets = offsets[np.linalg.norm(offsets, axis=1) < parameters.example_reach]
         return middle + np.column_stack([offsets, np.zeros(len(offsets))])
 
-    def depths_inside(
-        self, *, points: npt.NDArray[np.float64]
-    ) -> npt.NDArray[np.float64]:
-        """
-        :param points: The (x, y, z) of points on the surface, one per row.
-        :return: How far inside the expected outline, moved by the last shift, each
-            point lies, in metres, negative outside.
-        """
-        polygon = (
-            (self._expected_outline[:, :2] + self._last_shift)
-            .astype(np.float32)
-            .reshape(-1, 1, 2)
-        )
-        return np.array(
-            [
-                cv2.pointPolygonTest(polygon, (float(x), float(y)), True)
-                for x, y in points[:, :2]
-            ]
-        )
-
     def visible_examples(
         self,
         *,
@@ -314,23 +384,21 @@ class ClothShiftAnnotator(BaseAnnotator[ClothShiftDescriptor]):
             other, the first of them closest to the middle of the image.
         """
         parameters = self.descriptor.parameters
-        distance = parameters.obstruction_distance
+        margin = parameters.obstruction_margin_in_pixels
         projected = ProjectedPoints.from_world_points(
-            points=points, camera_observation=camera_observation, border=distance
+            points=points, camera_observation=camera_observation, border=margin
         )
         pixels = projected.pixels[projected.is_in_image]
         is_near_obstruction = cv2.dilate(
             is_hidden.astype(np.uint8),
-            np.ones((2 * distance + 1, 2 * distance + 1), dtype=np.uint8),
+            np.ones((2 * margin + 1, 2 * margin + 1), dtype=np.uint8),
         )
         columns, rows = pixels.astype(int).T
-        pixels = pixels[is_near_obstruction[rows, columns] == 0]
+        is_visible = is_near_obstruction[rows, columns] == 0
+        pixels = pixels[is_visible]
         if len(pixels) == 0:
             return pixels
-        principal_point = camera_observation.effective_camera_model.principal_point
-        from_middle = np.linalg.norm(
-            pixels - (float(principal_point.x), float(principal_point.y)), axis=1
-        )
+        from_middle = projected.pixels_from_middle[projected.is_in_image][is_visible]
         chosen = [int(from_middle.argmin())]
         to_chosen = np.linalg.norm(pixels - pixels[chosen[0]], axis=1)
         while len(chosen) < min(parameters.example_count, len(pixels)):
@@ -343,17 +411,19 @@ class ClothShiftAnnotator(BaseAnnotator[ClothShiftDescriptor]):
     def draw_outline(
         self,
         *,
+        cloth: ExpectedCloth,
         image: npt.NDArray[np.uint8],
         camera_observation: CameraObservation,
     ) -> None:
         """
-        Draw the expected outline where the cloth was found.
+        Draw the outline of a cloth where it was last found.
 
+        :param cloth: The cloth.
         :param image: The color image in BGR channel order, drawn into.
         :param camera_observation: The camera and where it was, with a pose.
         """
         projected = ProjectedPoints.from_world_points(
-            points=self._expected_outline + np.append(self._last_shift, 0.0),
+            points=cloth.shifted_outline,
             camera_observation=camera_observation,
             border=0,
         )

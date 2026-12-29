@@ -12,6 +12,7 @@ import pytest
 from robokudo.annotators.obstruction.background_source import BackgroundSource
 from robokudo.annotators.obstruction.obstruction_annotator import ObstructionAnnotator
 from robokudo.annotators.obstruction.obstruction_filler import ObstructionFiller
+from robokudo.annotators.obstruction.obstruction_finder import RobotFinder
 from robokudo.annotators.obstruction.robot_silhouette import RobotSilhouette
 from robokudo.annotators.obstruction.surface_memory import RememberedSurface
 from robokudo.annotators.obstruction.world_background import WorldBackground
@@ -131,6 +132,24 @@ def test_what_surrounds_the_camera_is_not_part_of_the_silhouette(
     )
 
     assert not covered.any()
+
+
+def test_the_finder_searches_the_robot_from_its_nearest_distance_on(
+    scene: ArmOverClothScene, perception_world: World
+) -> None:
+    """
+    An arm nearer than that is not found, also if the distance is changed later on.
+    """
+    robot = scene.spawn_robot(world=perception_world)
+    scene.move_arm(robot=robot)
+    finder = RobotFinder(margin=0, nearest_distance=0.6)
+
+    assert not finder.obstructed_pixels(cas=scene.cas(), world=perception_world).any()
+
+    finder.nearest_distance = 0.1
+
+    is_found = finder.obstructed_pixels(cas=scene.cas(), world=perception_world)
+    assert inside(image=is_found, region=scene.arm_region, margin=1).all()
 
 
 # %% filling in what the camera remembers
