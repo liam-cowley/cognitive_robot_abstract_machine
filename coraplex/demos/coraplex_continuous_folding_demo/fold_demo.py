@@ -36,7 +36,7 @@ from semantic_digital_twin.datastructures.definitions import (
 )
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.adapters.multi_sim import MujocoCamera
-from semantic_digital_twin.robots.hsrb import HSRBHeadRGBDCamera
+from semantic_digital_twin.robots.hsrb import HSRBHandCamera, HSRBHeadRGBDCamera
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Table
 from krrood_spatial_math.spatial_types import Pose3Dimensional
 from continuous import ContinuousPerception as Perception, W as CW, H as CH
@@ -243,6 +243,16 @@ print(
     semantic_annotation_type=HSRBHeadRGBDCamera
 )
 mount = MujocoCamera.mount(camera=camera)
+[hand_camera] = world.get_semantic_annotations_by_type(
+    semantic_annotation_type=HSRBHandCamera
+)
+hand_mount = MujocoCamera.mount(camera=hand_camera)
+LOOKS_ALWAYS = os.environ.get("LOOKS", "between") == "always"
+LOOKS_NEEDED = int(os.environ.get("LOOKS_NEEDED", 2 if LOOKS_ALWAYS else 5))
+HAND_CAMERA = os.environ.get("HAND_CAMERA", "1") == "1" and not LOOKS_ALWAYS
+HEAD_OFF = np.array(
+    json.loads(os.environ.get("HEAD_OFF", "[0, 0]"))
+)  # m by which the head camera takes itself to be elsewhere, as after a poor calibration
 if "FAST" in os.environ:
     import recorded_steps
 from physics_simulators.nedo_cloth_engine import NedoClothEngine
@@ -892,6 +902,8 @@ def lay_out_twin(l, r):
 def picture():
     f = S.capture_rgbd(camera_name=mount.name, height=CH, width=CW).result
     X = world.compute_forward_kinematics_np(root=world.root, tip=camera.root)
+    X = X.copy()
+    X[:2, 3] += HEAD_OFF
     rgb, z, t = np.ascontiguousarray(f.color), np.asarray(f.depth), S._mj_data.time
     if not FILL:
         return eyes.look(rgb, z, X, t)
@@ -1385,6 +1397,17 @@ two_fold = TwoFoldAction(t_shirt=shirt, arm=arm, motion=MOTION)
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
+class HandKnows(TickCounter):
+    """
+    Done as soon as the hand camera has told where the cloth lies, or after 3 s.
+    """
+
+    def _reached_target(self):
+        t = S._mj_data.time
+        state["asked"] = state.get("asked") or t
+        return state["guide"].knows() or t - state["asked"] > 3
+
+
 class LiesStill(TickCounter):
     """
     Waits above a T-shirt that is still moving.
@@ -1404,6 +1427,7 @@ class Stage(FoldStageAction):
     def _steps_along(self, *, path):
         steps = super()._steps_along(path=path)
         state.get("live") and steps[0].add_node(node=LiesStill())
+        state.get("guide") and steps[0].add_node(node=HandKnows())
         if self.edgewise:
             steps[
                 -3
@@ -1430,6 +1454,14 @@ class Stage(FoldStageAction):
                 )
             )
         return steps
+
+    shift = np.zeros(2)
+    """
+    How far the hand camera sees the cloth from where the head camera saw it.
+    """
+
+    def closing_started(self):
+        return self.nodes[2].life_cycle_state != LifeCycleValue.NOT_STARTED
 
     @property
     def edgewise(self):
@@ -1464,6 +1496,9 @@ class Stage(FoldStageAction):
             )
         )
         g = np.array([0.0, g[1], g[2]]) if self.edgewise else g
+        g, t = g + [*self.shift, 0.0], t + [*self.shift, 0.0]
+        if self.stage == TwoFoldAction.stages[0] and not self.edgewise:
+            g[0] = min(g[0], 0.0)  # past the desk's edge nothing lies under the fingers
         way = t - g
         whole = np.linalg.norm(way[:2])
         way = way / whole
@@ -1688,8 +1723,8 @@ DEEP = float(os.environ.get("DEEP", 0.017))
 TIP = 0.021  # how much of the collar the fingertips take; how far they reach beyond where the fingers meet
 
 
-def hang(o, y, wide=0.02):
-    """:return: how far the collar hangs down the desk and stands off it at y, as the depth camera sees it"""
+def cloud(o):
+    """:return: the points in the world the depth camera measured"""
     import perception
     from perception import FOCAL, W, H
 
@@ -1698,13 +1733,18 @@ def hang(o, y, wide=0.02):
     z = np.nan_to_num(np.asarray(z, float))
     z = z / 1000 if z.max() > 50 else z
     X = o["world_T_camera"]
-    q = (
+    return (
         np.stack([(u - W / 2) / FOCAL * z, (v - H / 2) / FOCAL * z, z], -1).reshape(
             -1, 3
         )
         @ X[:3, :3].T
         + X[:3, 3]
     )
+
+
+def hang(o, y, wide=0.02):
+    """:return: how far the collar hangs down the desk and stands off it at y, as the depth camera sees it"""
+    q = cloud(o)
     q = q[
         (abs(q[:, 1] - y) < wide)
         & (q[:, 0] > 0.002)
@@ -1779,6 +1819,21 @@ def put_landmarks(points):
         )
 
 
+def tell_what_hand_camera_saw(guide, st):
+    n = [x for x in guide.log if x[1] is not None]
+    print(
+        "  hand camera: %d pictures, %d told where the cloth lies, %.0f ms each, shift used %s mm"
+        % (
+            len(guide.log),
+            len(n),
+            1000 * np.median([x[2] for x in guide.log] or [0]),
+            (1000 * st.shift).round(1).tolist(),
+        ),
+        flush=True,
+    )
+    log.setdefault("guide", []).append(guide.log)
+
+
 def stage(k, looked=None, points=None):
     """
     Makes stage `k` of the declared action.
@@ -1802,10 +1857,19 @@ def stage(k, looked=None, points=None):
         flush=True,
     )
     state.update(stage=st, phase=0, believable=1e9 if k == 0 else 2.0)
-    live = Live(st, looked, points, k) if LIVE and looked else None
+    live = Live(st, looked, points, k) if LOOKS_ALWAYS and looked else None
     state["live"] = live
+    guide = None
+    if HAND_CAMERA and looked and looked["edges"] is not None:
+        video.text = TEXT[k] + ", led by the hand camera"
+        guide = HandGuide(
+            hand_eye, st, looked["edges"], lambda p: setattr(video, "seen", p)
+        )
+    state.update(guide=guide, asked=None)
     state["each_step"] = [
         Tug(k),
+        GraspCheck(st, k),
+        *([guide] if guide else []),
         *([st.keep_tips_above_table] if FRICTION else []),
         *([live] if live else []),
     ]
@@ -1830,9 +1894,12 @@ def stage(k, looked=None, points=None):
             )
         )
     else:
-        run(st)
+        try:
+            run(st)
+        finally:
+            guide and tell_what_hand_camera_saw(guide, st)
     state["each_step"] = []
-    state["stage"] = None
+    state["stage"] = state["guide"] = None
     if live:
         landmarks({l: np.array([*p, TOP]) for l, p in live.points.items()})
         print(
@@ -1868,9 +1935,10 @@ def stage(k, looked=None, points=None):
 from follow import Follower, corner_moved, in_view
 from tracker import KeypointTracker
 from fill import RobotMask, TableMemory
+from hand_guide import HandCamera, HandGuide
 from perception import FOCAL
 
-FILL = "RAW" not in os.environ
+FILL = LOOKS_ALWAYS and "RAW" not in os.environ
 FOLLOWS_PACKET = os.environ.get("FOLLOWS_PACKET", "before")
 memory = TableMemory(TOP, FOCAL, CW, CH)
 GOAL_SPEED = (
@@ -1879,7 +1947,45 @@ GOAL_SPEED = (
 from types import SimpleNamespace
 from coraplex.robot_plans.actions.core.navigation import LookAtWhileDrivingAction
 
-LIVE = True
+hand_eye = HAND_CAMERA and HandCamera(
+    world,
+    hand_camera,
+    lambda: np.ascontiguousarray(
+        S.capture_rgb(camera_name=hand_mount.name, height=480, width=640).result
+    ),
+)
+
+
+class GraspCheck:
+    """
+    Compares where the fingers begin to close with where the cloth really is.
+    """
+
+    def __init__(s, st, k):
+        s.st, s.k, s.done = st, k, False
+
+    def __call__(s, t):
+        if s.done or not s.st.nodes or not s.st.closing_started():
+            return
+        s.done = True
+        X = world.compute_forward_kinematics_np(
+            root=world.root, tip=arm.end_effector.tool_frame
+        )
+        hand = (X[:3, :3] @ GRASP + X[:3, 3])[:2]
+        w = engine.positions
+        if s.k == 0:
+            y = (w[VERTEX[LM.LEFT_COLLAR]] + w[VERTEX[LM.RIGHT_COLLAR]])[1] / 2
+            rim = w[(abs(w[:, 1] - y) < 0.02), 0].max()
+            off = dict(neck_middle=hand[1] - y, rim=hand[0] - rim)
+        else:
+            side_ = w[abs(w[:, 0] - hand[0]) < 0.005, 1].min()
+            hem = min(w[VERTEX[LM.LEFT_HEM]][0], w[VERTEX[LM.RIGHT_HEM]][0])
+            off = dict(side=hand[1] - side_, above_hem=hand[0] - hem)
+        off = {n: round(1000 * float(v), 1) for n, v in off.items()}
+        print(
+            "  grasp t=%.2f: hand relative to the cloth, mm: %s" % (t, off), flush=True
+        )
+        log.setdefault("grasps", []).append(off)
 
 
 def hem_from_side(l, r, edges):
@@ -1951,7 +2057,7 @@ class Live:
                 along = (b - a) / np.linalg.norm(b - a)
                 inward = np.array([-along[1], along[0]])
                 inward *= np.sign(inward[0])
-                up = inward * float(os.environ.get("UPWARD", 0.14))
+                up = inward * UPWARD
                 m = (
                     corner_moved(
                         o, a - along * INSIDE - up, b + along * INSIDE - up, TOP
@@ -2146,6 +2252,8 @@ class Shirt:
 
     def __call__(s, t):
         if s.pending is None:
+            if not LOOKS_ALWAYS and s.reader is None:
+                return  # between the looks before and after a fold, the head camera rests
             o = picture()
             s.pending = (t + o["took"], t, o)
             return
@@ -2198,12 +2306,23 @@ class Shirt:
         )
         if s.reader and s.known is None:
             v = s.reader(o)
-            s.seen = [*s.seen, v] if v is not None else []
-            if (
-                len(s.seen) > 1
-                and max(np.linalg.norm(v[l] - s.seen[-2][l]) for l in v) < s.agree
-            ):
-                s.known = ({l: (v[l] + s.seen[-2][l]) / 2 for l in v}, o)
+            if LOOKS_ALWAYS and v is None:
+                s.seen = []
+            elif v is not None:
+                s.seen = [*s.seen, v]
+            middle = {
+                l: np.median([w[l] for w in s.seen], axis=0) for l in (v or {})
+            }  # one picture in which RoboKudo is wrong does not count
+            agreeing = [
+                w
+                for w in s.seen[-2 * LOOKS_NEEDED :]
+                if v and max(np.linalg.norm(w[l] - middle[l]) for l in v) < s.agree
+            ]
+            if v is not None and len(agreeing) >= LOOKS_NEEDED:
+                s.known = (
+                    {l: np.median([w[l] for w in agreeing], axis=0) for l in v},
+                    o,
+                )
                 print(
                     "  known t=%.1f, RoboKudo result %d: %s"
                     % (
@@ -2354,6 +2473,10 @@ def spread(o):
         0.28 < w < 0.46 and 0.35 < d < 0.55 and 0.05 < np.linalg.norm(n[0] - n[1]) < 0.2
     ):
         return None  # not the proportions of a T-shirt this large
+    middle = k.get("neck_middle", (0, 0, 0, 0))
+    if not LOOKS_ALWAYS and middle[3] >= 0.4:
+        off = middle[1] - (n[0] + n[1])[1] / 2
+        n = [q + [0, off] for q in n]  # surer than the two points beside it
     for q in n:
         q[0] = min(q[0], 0.0)  # cloth that hangs down is pinched at the desk's edge
     return {
@@ -2389,11 +2512,49 @@ def folded(o):
     return p and {LM.LEFT_HEM: p[0], LM.RIGHT_HEM: p[1]}
 
 
+UPWARD = float(
+    os.environ.get("UPWARD", 0.14)
+)  # m from the hem up the side to where the second fold takes hold
+THICKEST = 0.018  # m of cloth the fingers can take hold of from above
+
+
+def choose_thin_place(o, l, r):
+    """
+    Moves the grasp of the second fold along the side to where the depth camera sees no
+    pile, as the fingers would land on one and take only the upper layers.
+    """
+    global UPWARD
+    q = cloud(o)
+    wanted, seen = UPWARD, {}
+    for up in sorted(np.arange(0.08, 0.201, 0.01), key=lambda u: abs(u - wanted)):
+        UPWARD = float(up)
+        at = inside(l, r)[0]
+        n = q[
+            (abs(q[:, 0] - at[0]) < 0.015)
+            & (q[:, 1] > at[1])
+            & (q[:, 1] < at[1] + 0.03)
+            & (q[:, 2] > TOP - 0.01)
+            & (q[:, 2] < TOP + 0.1)
+        ]
+        if len(n) < 10:
+            continue
+        seen[round(UPWARD, 2)] = float(np.percentile(n[:, 2], 90) - TOP)
+        if seen[round(UPWARD, 2)] < THICKEST:
+            break
+    else:
+        UPWARD = min(seen, key=seen.get, default=wanted)
+    print(
+        "  takes hold %.0f cm above the hem; cloth there, mm: %s"
+        % (100 * UPWARD, {u: round(1000 * h) for u, h in seen.items()}),
+        flush=True,
+    )
+
+
 def inside(l, r):
     along = (r - l) / np.linalg.norm(r - l)
     inward = np.array([-along[1], along[0]])
     inward *= np.sign(inward[0])
-    up = inward * float(os.environ.get("UPWARD", 0.14))
+    up = inward * UPWARD
     return (
         l + along * INSIDE + up,
         r - along * INSIDE + up,
@@ -2595,6 +2756,15 @@ if __name__ == "__main__":
                 {l: q for l, q in zip((LM.LEFT_HEM, LM.RIGHT_HEM), inside(l0, r0))},
                 sight.latest,
             )
+            if not LOOKS_ALWAYS and known[1]["edges"] is not None:
+                l, r = known[0][LM.LEFT_HEM], known[0][LM.RIGHT_HEM]
+                off = (l + r - sum(inside(l0, r0))) / 2
+                l0, r0 = l0 + off, r0 + off  # the hem as seen now
+                choose_thin_place(known[1], l0, r0)
+                known = (
+                    dict(zip((LM.LEFT_HEM, LM.RIGHT_HEM), inside(l0, r0))),
+                    known[1],
+                )
             fold(1, known)
             save("folded_twice")
             if "STOP2" in os.environ:

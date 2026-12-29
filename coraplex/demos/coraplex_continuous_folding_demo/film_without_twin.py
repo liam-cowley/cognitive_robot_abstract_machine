@@ -89,8 +89,11 @@ class Scene:
 real = Scene(run + "/scene.mjb")
 
 main = cam((-0.2, 0.74, 0.80), 1.6, 100, -55)
-real.r.close(); real.m.vis.global_.offwidth, real.m.vis.global_.offheight = 1280, 1080
+real.r.close()
+real.m.vis.global_.offwidth, real.m.vis.global_.offheight = 1280, 1080
 real.r = mujoco.Renderer(real.m, 1080, 1280)
+
+
 def frame(t):
     i = int(np.clip(np.searchsorted(T, t), 1, len(T) - 1))
     u = np.clip((t - T[i - 1]) / (T[i] - T[i - 1]), 0, 1)
@@ -100,11 +103,23 @@ def frame(t):
     f[:, :1280] = real.draw(main)
     seen = PICS.get(a[i][3])
     if seen is not None:
-        f[60:540, 1280:] = cv2.resize(np.asarray(seen)[..., :3], (640, 480))
+        seen = cv2.resize(np.asarray(seen)[..., :3], (640, 480))
+        if "hand camera" in a[i][2][0]:
+            r, g, b = np.moveaxis(seen.astype(int), -1, 0)
+            pink = ((r - g > 60) & (b - g > 60) & (r > 120)).astype(np.uint8)
+            seen[cv2.dilate(pink, np.ones((5, 5), np.uint8)) > 0] = (255, 0, 255)
+        f[60:540, 1280:] = seen
     f[600:, 1280:] = real.above(cam((-0.27, 0.80, 0.76), 0.95, 180, -89))
     l = a[i][2]
     text(f, "%4.1f s   %s" % (t, l[0]), (16, 40), 0.95)
-    text(f, "what RoboKudo sees (arm taken out)", (1292, 40), 0.75)
+    text(
+        f,
+        "hand camera, pink: outline found"
+        if "hand camera" in l[0]
+        else "head camera, before and after folds",
+        (1292, 40),
+        0.75,
+    )
     text(f, "from above, robot hidden", (1292, 585), 0.75)
     f[:, 1278:1282] = 255
     f[546:550, 1280:] = 255
